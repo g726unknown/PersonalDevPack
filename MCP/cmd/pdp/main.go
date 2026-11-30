@@ -21,7 +21,7 @@ import (
 	"github.com/g726unknown/pdp/internal/snapper"
 )
 
-const version = "0.1.0-dev"
+const version = "0.5.0"
 
 // instructions 是 initialize 握手时给客户端的服务说明（DESIGN §1 的口径）。
 // 只描述已实现的能力——没上线的承诺写进这里就是撒谎。
