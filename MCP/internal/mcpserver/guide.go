@@ -11,6 +11,9 @@ PDP 帮你维护本机开发环境的软件清单（list.json）：记录想保�
 把判断快照成真实备份。恢复不走 PDP 工具——照"在新系统恢复"一节
 用宿主 shell 执行，PDP 提供账本与核对。
 
+包管理器在运行时检测：pacman（Arch 系）、apt（Debian/Ubuntu 系）、
+dnf（Fedora/RHEL 系）；一台机器只用一个原生后端。
+
 ## 能力地图
 
 状态类问题先想到 PDP 的工具——它们是权威通道；
@@ -28,7 +31,7 @@ PDP 帮你维护本机开发环境的软件清单（list.json）：记录想保�
 
 ## 标准流程
 
-1. 调 pdp_system_info 了解环境（发行版、pacman 是否可用）。
+1. 调 pdp_system_info 了解环境（发行版、本机检测到的包管理器是否可用）。
 2. 用户提到想保留的软件时，调 pdp_list_add 记录
    （需要先 pdp_list_show 读一次清单拿 base_revision）。
 3. 怀疑清单与系统脱节时，调 pdp_list_check 比对事实。
@@ -87,10 +90,12 @@ PDP 提供账本与核对：
    拷贝过来（list.json + backups/）。路径全部以 ~ 记录——
    同名用户零调整；换了用户名，把清单里的路径对应换过来。
 2. 盘点：pdp_list_show 读清单（含 type/source/版本），
-   pdp_package_query 核对新机缺什么。
-3. 分流：source=pacman 的包用宿主 shell 执行
-   sudo pacman -S <name> 安装（装前照例向用户展示并确认）；
-   aur/manual 的包不硬来——按 type 给用户手工步骤。
+   用新机器自己的 pdp_package_query 核对缺什么。
+3. 分流：按记录的 source（后端 id）选择安装命令——
+   pacman → sudo pacman -S <name>，apt → sudo apt install <name>，
+   dnf → sudo dnf install <name>（装前照例向用户展示并确认）；
+   aur/manual 或新机器上找不到的包名不硬来——用
+   pdp_package_query 核对，与用户商量替代，按 type 给手工步骤。
 4. 配置回放：宿主 shell 执行 cp -a PDP_HOME/backups/<id>/
    <镜像路径> <原路径>——内容走 shell 字节管道、不进上下文；
    目标已有同名配置时先停下让用户决定（冲突不静默覆盖）。

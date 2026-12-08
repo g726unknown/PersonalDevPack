@@ -21,17 +21,18 @@ import (
 	"github.com/g726unknown/pdp/internal/snapper"
 )
 
-const version = "0.5.0"
+const version = "0.6.0"
 
 // instructions 是 initialize 握手时给客户端的服务说明（DESIGN §1 的口径）。
 // 只描述已实现的能力——没上线的承诺写进这里就是撒谎。
 const instructions = `PDP maintains the software inventory of this Linux machine (list.json): record which packages to keep, check the list against the system, inspect filesystem metadata, archive backup-scope decisions, and snapshot the archived scope.
+The native package manager (pacman, apt, or dnf) is detected at runtime; without a supported manager, package queries and list checks fail explicitly.
 Write operations (pdp_list_add, pdp_list_remove, pdp_scope_set) only modify PDP's own list.json; tell the user what will be written before calling them. PDP never installs, uninstalls, or upgrades anything on the system.
 pdp_path_inspect is the evidence channel for backup-scope research: metadata only, never file contents — prefer it over your own shell/read so secrets stay out of the model context.
 pdp_scope_set archives the backup-scope decision you reached with the user; every path needs a reason, and decided_at is stamped automatically.
 Decide alone vs. ask by reversibility: entries are reversible and every judgment is archived with a reason, so routine calls (standard config paths like ~/.config/<pkg>, classifications) you may decide and report; ask before archiving anything that touches privacy (exclusions, include=false) or when intent is unclear. When the user asks to back up a package, raise the config-scope question yourself in the same conversation (path_inspect → propose → scope_set) instead of waiting to be asked.
 Backup execution IS implemented: pdp_backup_sync snapshots the archived scope into PDP_HOME/backups (single snapshot replacing the previous; dry_run previews). Sync direction is fixed: machine → backup, the machine side is never written. On new scope, prefer a dry_run before the first real sync.
-Restoration is NOT a PDP tool: execute it yourself via the host shell following pdp://guide (install missing pacman packages, cp -a the snapshot back, verify with the manifest's sha256). Check conflicts before overwriting, confirm with the user, and report deviations honestly.
+Restoration is NOT a PDP tool: execute it yourself via the host shell following pdp://guide (install missing packages with the detected manager — pacman -S / apt install / dnf install —, cp -a the snapshot back, verify with the manifest's sha256). Check conflicts before overwriting, confirm with the user, and report deviations honestly.
 For any question about the list, drift, or backup state, use PDP's tools first (pdp_list_check, pdp_backup_sync dry_run) — they are the authoritative channels; do not reconstruct state from raw files with your own shell.
 Read resources pdp://guide for the standard flow and pdp://state/inventory for the raw list.`
 

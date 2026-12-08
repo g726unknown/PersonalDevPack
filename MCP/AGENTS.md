@@ -72,6 +72,8 @@
 - [x] 修复：文件级 exclude 失效（2026-12-08）——`walker.excluded` 只判严格前缀，`p == e` 漏判；新增 `TestSyncExcludeFile`（旧代码红/新代码绿）。真实快照曾含 `opencode/service.json`、`GoLand2026.2/goland.key`，重编后重 sync 为 20261208T103344Z，manifest 与磁盘均已移除，源文件未动
 - [x] 修复：scope 绝对路径非规范化（2026-12-08）——`executor.expandScopePath` 对绝对路径统一 `filepath.Clean`（`~` 分支经 Join 已净化）；`TestBackupSyncCleansAbsolutePaths` 覆盖尾斜杠 / `..` / `//`，旧代码红（4 files）/ 新代码绿。修在展开层而非存档层：旧存档与手改串同样生效，存档保持判断原文
 - [x] 包管理器后端：接口 + 检测 + pacman 原样搬迁（卡 #19 **完成**，2026-12-08，185 测试（+9）；Arch 旧/新二进制同题对照逐字一致；两处口径裁定——检测阶段的 `--version` 探测不算“查询”，无后端时零 `-Q`/`-Qm`；空清单 `list_check` 保持零探查 + ok；映射命中但工具缺失时报 name + available:false）
+- [x] 包管理器后端：apt + CI（卡 #20 + 补丁 #20b **完成**，2026-12-08，203 测试；CI unit + real 两 job 绿；`NewWithOSRelease` 身份注入采纳——单测不再随宿主机发行版漂移；apt 安装判定修正为 `db:Status-Abbrev` 第二位，`hi` 已装、`iU` 不算）
+- [x] 包管理器后端：dnf + Fedora CI（卡 #21 **完成**，2026-12-08，218 测试；CI three-real（apt / pacman / dnf）全绿；dnf Probe 的 dnf5 回退由离线单测覆盖——真实 Fedora 走 dnf 主路径；README / guide / instructions 同轮收口）
 
 ## 构建与验证
 
@@ -80,6 +82,8 @@ go build ./...
 go vet ./...
 go test ./...
 ```
+
+CI：`.github/workflows/backends.yml`（push / `workflow_dispatch`）——`unit` 在 Ubuntu 原生跑全量；`real` 跑 apt（原生 Ubuntu）、pacman（`archlinux:base` 容器）、dnf（`fedora:latest` 容器）。真实测试由 `PDP_REAL_PKG` 开启，默认 skip。
 
 手动握手（stdin 必须保持打开，否则会话在写回响应前就关闭）：
 
@@ -120,6 +124,7 @@ M='{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextproto
 - stub 编码的是**假设**，且假设藏在多层里，真机各揭一层：locale（环境层，英文嗅探在中文 pacman 上失效）→ `LC_ALL=C` 修复；输出排版（格式层，版本横幅前有 ASCII logo，"取首行"把 logo 带进 Version）→ `pacmanVersionLine` 修复。完整链条见 2026-11-21/22 会话。
 - observer 每卡验收 = 单测全绿 + 设计会话在真机跑一条只读探针（临时测试文件，跑完即删，不入库）。探针不是仪式，是这层假设唯一被系统性对照现实的机会。
 - 测试也会撒谎：目录洞用例全绿，契约示例却是文件洞——先按契约的**两种形态**各钉一条（2026-12-08 的文件级 exclude 失效即此）。
+- 状态缩写先看语义再写判断：`db:Status-Abbrev` 首位是 desired action（`h`=hold），第二位才是 current status（`i`=Installed）——`hi` 是已装，`iU` 不是（2026-12-08）。
 
 ## TODO
 
@@ -129,7 +134,7 @@ M='{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextproto
 
 ### 后续阶段
 
-- 阶段五（进行中，2026-12-08）：多发行版包管理器。第一梯队 pacman / apt / dnf，一机一个原生后端；`source` 值域扩展为后端 id；apt/dnf 用 CI 容器验证真实命令（跑完即弃，本机零安装）；恢复命令按后端写进 guide/README
+- 阶段五第一梯队**完成**（2026-12-08）：pacman / apt / dnf 三个原生后端落地、运行时检测；一机一个原生后端，`source` 即后端 id；apt/dnf 由 CI 在真实发行版/容器中验证（本机零安装、零残留）；`zypper` / `apk` 与 rpm-ostree 识别按真实需求再评估；恢复命令已按后端写进 guide/README
 - 阶段三（进行中）：`internal/snapper` 快照引擎（唯一可 `Open`/`WriteFile` 用户文件的包）→ `pdp_backup_sync`（含 dry_run）+ 资源 `pdp://backup/manifest`。拍板（2026-11-24，同日修订）：**单快照**，每次 sync 顶掉上一份（快照是投影不是账本）；底线**先报告再决断**（照常复制 + `floor_included[]` 点名，处置交 LLM/用户）；symlink 按链接复制，目标内容须显式入 scope
 - `pdp_package_query` 扩展查询（`pacman -Si` / `-Qo`）
 - **恢复（改道，2026-11-24）**：不建 PDP 恢复工具——guide 文档化标准流程，执行交给 agent 宿主 shell，宿主审批 UI 充当确认层；PDP 保证 `PDP_HOME` 便携（`~` 路径随用户名，注意事项入 guide）+ 只读工具支持；真实恢复摩擦大则评估补建 `pdp_restore_*`（门不焊死）

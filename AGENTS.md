@@ -11,7 +11,7 @@ PDP 不是传统包管理器的替代品，也不是完整的系统备份工具�
 ## 当前项目状态
 
 - Go 模块已建立：代码在 `MCP/`（module `github.com/g726unknown/pdp`，Go 1.27），MCP SDK 用官方 `github.com/modelcontextprotocol/go-sdk` v1.8.0，stdio 传输。
-- **MVP 全部交付并通过真实使用验收（2026-11-26）**：阶段一（软件清单）、二（配置范围判断，reason 存档）、三（单快照备份）、四（恢复——改道为 guide 流程 + 宿主 shell 执行，不建 PDP 恢复工具）。九工具 + 四资源，174 个测试；边界（内容不进模型上下文、永不写机器侧、先报告再决断）全部在真机数据上兑现。
+- **MVP 全部交付并通过真实使用验收（2026-11-26）**：阶段一（软件清单）、二（配置范围判断，reason 存档）、三（单快照备份）、四（恢复——改道为 guide 流程 + 宿主 shell 执行，不建 PDP 恢复工具）。**阶段五第一梯队（2026-12-08）**：原生包管理器后端 pacman（Arch）、apt（Debian/Ubuntu）、dnf（Fedora/RHEL），运行时检测；apt/dnf 由 GitHub Actions 在真实发行版/容器中验证。九工具 + 四资源，218 个测试；边界（内容不进模型上下文、永不写机器侧、先报告再决断）全部在真机数据上兑现。
 - 代码分层：`cmd/pdp`（装配）→ `internal/mcpserver`（MCP 外壳）→ `internal/executor`（用例编排）→ `internal/observer`（命令事实）+ `internal/pathobserver`（路径元数据）+ `internal/recorder`（清单权威）+ `internal/snapper`（快照引擎，唯一可写用户文件复制的包）。
 - 构建与测试命令：`cd MCP && go build ./...`、`go vet ./...`、`go test ./... -count=1`。
 - 子项目约定、进度、真机探针命令见 `MCP/AGENTS.md`；MCP 契约见 `MCP/DESIGN.md`，契约变更先改文档再改代码。
@@ -22,7 +22,7 @@ PDP 不是传统包管理器的替代品，也不是完整的系统备份工具�
 - 使用 **Go** 开发，面向 **Linux**。
 - 初期直接提供 **MCP Server**，接入现有 Agent。
 - 不开发自己的 Agent、模型调用层、对话系统或 Agent Loop；暂缓产品 CLI。
-- 优先验证 **Arch Linux + pacman** 的完整流程，之后再考虑 apt、dnf 等环境。
+- 已验证 **Arch + pacman**、**Debian/Ubuntu + apt**、**Fedora/RHEL + dnf** 三套原生后端；其他发行版与 flatpak/snap 等并存管理器按真实需求再评估。
 - 使用轻量、可读、可检查的 **JSON** 保存状态，不引入数据库。
 - 初期只处理用户明确指定的软件，不自动扫描整台机器。
 - 软件加入清单不等于必须备份配置；配置备份范围需要由用户控制。

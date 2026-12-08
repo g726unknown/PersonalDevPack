@@ -195,12 +195,13 @@ v1 不做资源模板和订阅。
 
 - `capabilities` 中 `logging:{}` 能否关闭。
 - `rpm-ostree` / `nix` / `emerge` 等形态不同的管理器是否值得支持（见 §9 的支持范围）。
+- `rpm-ostree` 系统的识别：Silverblue / Kinoite / Bazzite 的 `ID=fedora` 会命中 dnf 后端，但它们的可管理集合是 rpm-ostree 叠加层，恢复命令不是 `dnf install`；真实需求出现再处理。
 
 ## 9. 包管理器后端（阶段五，2026-12-08 拍板）
 
 同一个二进制在常见发行版上使用本机原生包管理器；PDP 不安装任何东西，备份侧不受影响。
 
-- **支持范围**：第一梯队 `pacman`（Arch 系）、`apt`（Debian 系）、`dnf`（Fedora 系）；`zypper`、`apk` 随后。`rpm-ostree`、`nix`、`emerge`、`xbps` 等形态不同的管理器不承诺。
+- **支持范围**：第一梯队 `pacman`（Arch 系）、`apt`（Debian 系）、`dnf`（Fedora 系）已落地（2026-12-08）；`zypper`、`apk` 随后。`rpm-ostree`、`nix`、`emerge`、`xbps` 等形态不同的管理器不承诺。
 - **检测**：读 `/etc/os-release` 的 `ID` / `ID_LIKE` 映射后端，再用 `--version` 确认工具存在；映射不到时按固定顺序探测已知后端，选中结果如实出现在 `pdp_system_info`。多个后端命中同一家族时取注册序第一个并给 warning；os-release 命中优先于探测——装在异构系统上的工具不属于本机原生后端。
 - **一机一个原生后端**：同一时刻只有一个后端参与记账；`source` 就是后端 id（值域见 §4）。不做多后端部分成功——查询失败即真实故障。
 - **没有受支持后端**：`pdp_system_info` 报 `available:false`、`capabilities:[]`；`pdp_list_add`、`pdp_package_query` 与非空清单的 `pdp_list_check` 返回明确错误，不猜测（空清单的 `list_check` 没有可核对的东西，照旧返回 ok 0 entries——既有规则优先）。

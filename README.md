@@ -1,10 +1,27 @@
 # Personal DevPack（PDP）
 
-PDP 是一个本地的 **MCP server**，让现有 agent 帮你维护 Arch Linux 开发环境：记录想保留的软件、确认哪些配置值得备份、创建配置快照，并在迁移或文件丢失时提供恢复所需的清单与校验信息。
+PDP 是一个本地的 **MCP server**，让现有 agent 帮你维护 Linux 开发环境：记录想保留的软件、确认哪些配置值得备份、创建配置快照，并在迁移或文件丢失时提供恢复所需的清单与校验信息。
 
-它面向 **Arch Linux + pacman**，通过 stdio 接入 opencode、Claude CLI 等 MCP 客户端。所有数据都保存在本地的可读 JSON 和普通目录中，不需要数据库或远端服务。
+它通过 stdio 接入 opencode、Claude CLI 等 MCP 客户端，在运行时检测本机的原生包管理器：**pacman**（Arch 系）、**apt**（Debian/Ubuntu 系）、**dnf**（Fedora/RHEL 系）。所有数据都保存在本地的可读 JSON 和普通目录中，不需要数据库或远端服务。
 
-## 一个例子
+## 两个例子
+
+### 例 1：先让 agent 拟一份清单
+
+你对 agent 说：
+
+> 检查本机环境，列一份建议加入 PDP 的备份清单。
+
+agent 通常会这样走：
+
+1. `pdp_system_info` 读取发行版和本机检测到的包管理器；
+2. 把候选软件交给 `pdp_package_query` 批量核对安装状态和来源；
+3. 用 `pdp_path_inspect` 取证候选配置目录（只看元数据，不读文件内容）；
+4. 把“软件 + 配置位置 + 理由”的清单拿给你过目，等你逐项确认后才 `pdp_list_add`。
+
+PDP 不会自己扫出整机软件：候选来自 agent 对环境的了解，最终只有你确认过的条目才进清单。
+
+### 例 2：备份一个软件的配置
 
 你对 agent 说：
 
@@ -13,7 +30,7 @@ PDP 是一个本地的 **MCP server**，让现有 agent 帮你维护 Arch Linux 
 agent 可以通过 PDP 完成：
 
 1. `pdp_list_add` 记录 ghostty 的版本、来源和保留意图；
-2. LLM先推测配置文件位置，再使用`pdp_path_inspect` 检查 `~/.config/ghostty` 的元数据，不使用Agent自带工具读取文件内容；
+2. agent 先推测配置文件位置，再使用 `pdp_path_inspect` 检查 `~/.config/ghostty` 的元数据，不用 agent 自带工具读取文件内容；
 3. 与你确认范围后，用 `pdp_scope_set` 保存备份路径和理由；
 4. `pdp_backup_sync` 先预览变化，再创建真实快照。
 
@@ -23,8 +40,8 @@ agent 可以通过 PDP 完成：
 
 | 工具 | 用途 |
 |---|---|
-| `pdp_system_info` | 查看系统、架构、pacman 可用性、当前用户和 PDP 状态目录 |
-| `pdp_package_query` | 批量查询软件是否安装、版本，以及官方仓库或 foreign/AUR 来源；只查系统，不改清单 |
+| `pdp_system_info` | 查看系统、架构、检测到的本机包管理器、当前用户和 PDP 状态目录 |
+| `pdp_package_query` | 经本机包管理器批量查询安装状态、版本与来源（pacman 的 foreign 包标为 AUR）；只查系统，不改清单 |
 | `pdp_list_add` | 添加或更新一个保留条目；未安装的软件也可记录；重新添加可恢复软删除条目 |
 | `pdp_list_remove` | 软删除清单条目，保留历史和备份范围；不会卸载软件 |
 | `pdp_list_check` | 逐项比较清单记录与系统实际版本、来源和安装状态；只读，不自动改清单 |
@@ -34,6 +51,18 @@ agent 可以通过 PDP 完成：
 | `pdp_backup_sync` | 按已确认范围创建快照；`dry_run` 预览新增、修改和删除，不写文件 |
 
 PDP 只维护你明确指定的软件，不会自动扫描整台机器。记录软件不等于自动备份其配置，备份范围需要单独决定。
+
+## 支持的发行版
+
+| 后端 | 覆盖发行版 |
+|---|---|
+| `pacman` | Arch Linux、Manjaro、EndeavourOS、CachyOS、Garuda 等 Arch 系 |
+| `apt` | Debian、Ubuntu、Linux Mint、Pop!_OS、Kali、Raspberry Pi OS 等 Debian 系 |
+| `dnf` | Fedora、RHEL、CentOS Stream、Rocky、AlmaLinux、Nobara 等 Fedora/RHEL 系 |
+
+后端由 `/etc/os-release` 的 `ID` / `ID_LIKE` 在运行时检测，一台机器只使用一个原生后端。没有受支持的包管理器时，系统查询、清单核对与记录会返回明确错误；配置范围与备份能力不受影响。
+
+PDP 不做跨发行版包名映射：换发行版后包名可能不同，由 agent 用 `pdp_package_query` 核对、与你商量替代，并如实报告。`rpm-ostree`（Silverblue/Kinoite）、NixOS、Gentoo 等形态不同的系统不在当前支持范围。
 
 ## 备份范围与快照
 
@@ -52,8 +81,8 @@ PDP 只维护你明确指定的软件，不会自动扫描整台机器。记录�
 PDP 不提供自动安装或覆盖配置的恢复工具。恢复由 agent 按 `pdp://guide` 中的流程，使用宿主 shell 和审批界面执行：
 
 1. 将整个 `PDP_HOME` 带到新机器；
-2. 用清单和 `pdp_package_query` 确认需要安装的软件；
-3. 官方仓库软件经确认后用 pacman 安装，AUR 或手工来源转为明确的手工步骤；
+2. 用清单和 `pdp_package_query`（新机器自己的后端）确认需要安装的软件；
+3. 官方仓库软件经确认后由宿主 shell 安装，按记录的来源选择 `sudo pacman -S`、`sudo apt install` 或 `sudo dnf install`；AUR 或手工来源转为明确的手工步骤，包名在新机器上不存在时先核对再商量替代；
 4. 用 `cp -a` 从快照恢复配置，目标已有配置时先确认处理方式；
 5. 用 `sha256sum` 对照 manifest，报告恢复、跳过和失败的项目。
 
