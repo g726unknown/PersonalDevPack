@@ -22,6 +22,8 @@ func aptQueryStub(out, errOut string, exit error) *stubExec {
 }
 
 func TestAptQueryAllInstalled(t *testing.T) {
+	// fixture 是格式代表，不是 CI 原始日志：真实字节由 TestRealApt 在 Ubuntu 上承担，
+	// 这里只保离线回归的可重复性。
 	raw, err := os.ReadFile(filepath.Join("testdata", "apt_query_installed.txt"))
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
@@ -87,6 +89,30 @@ func TestAptQueryConfigFilesNotInstalled(t *testing.T) {
 		t.Fatalf("Query() error = %v, want nil", err)
 	}
 	assertStatuses(t, got, []PkgStatus{{Name: "oldpkg"}})
+}
+
+// hold 住的已装包：desired=h、current=i —— 已装。
+// 旧实现看首位 i，会把 hi 误判为未装。
+func TestAptQueryHeldInstalled(t *testing.T) {
+	stub := aptQueryStub("heldpkg\t1.0\thi \n", "", nil)
+
+	got, err := newApt(stub).Query(context.Background(), []string{"heldpkg"})
+	if err != nil {
+		t.Fatalf("Query() error = %v, want nil", err)
+	}
+	assertStatuses(t, got, []PkgStatus{{Name: "heldpkg", Installed: true, Version: "1.0"}})
+}
+
+// 已解包、未配置：desired=i、current=U —— 不是 Installed。
+// 旧实现看首位 i，会把 iU 误判为已装。
+func TestAptQueryUnpackedNotInstalled(t *testing.T) {
+	stub := aptQueryStub("brokenpkg\t2.0\tiU \n", "", nil)
+
+	got, err := newApt(stub).Query(context.Background(), []string{"brokenpkg"})
+	if err != nil {
+		t.Fatalf("Query() error = %v, want nil", err)
+	}
+	assertStatuses(t, got, []PkgStatus{{Name: "brokenpkg"}})
 }
 
 // multiarch 同名多行：任一已装即已装，版本取已装行，输出只一条。

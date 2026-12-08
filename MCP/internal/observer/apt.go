@@ -11,11 +11,15 @@ import (
 )
 
 // aptQueryFormat 是 dpkg-query 的字段模板：
-// 包名 \t 版本 \t 状态缩写。状态首字符 i 才表示已安装：
+// 包名 \t 版本 \t 状态缩写。状态缩写是三位：
 //
-//	ii / iU / iH ...  → 已安装（首字符 i）
-//	rc               → 已删除、仅剩配置，不算已装
-//	un / pn ...      → 未安装
+//	desired action（u/i/h/r/p） + current status + error
+//
+// 第二位 'i' 才是 Installed：
+//
+//	ii / hi  → 已安装（h 只是 desired hold，不影响当前已装）
+//	iU       → 已解包、未配置，不算已装
+//	rc       → 已删除、仅剩配置，不算已装
 //
 // 传参不经过 shell，所以在 Go 字符串里直接写字面量制表符与换行，
 // 不加 shell 的引号。
@@ -126,7 +130,9 @@ func parseAptQuery(out []byte) map[string]aptRow {
 		}
 		version := strings.TrimSpace(parts[1])
 		status := strings.TrimSpace(parts[2])
-		installed := strings.HasPrefix(status, "i")
+		// 三位缩写：desired / current / error。第二位 'i' 才是 Installed——
+		// hi 是 hold 住的已装包，iU 是解包未配置，二者不能看首位。
+		installed := len(status) >= 2 && status[1] == 'i'
 
 		cur, seen := rows[name]
 		switch {
