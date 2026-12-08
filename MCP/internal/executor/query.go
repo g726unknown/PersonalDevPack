@@ -29,7 +29,7 @@ func (s *Service) QueryPackages(ctx context.Context, names []string) (entries []
 		return nil, nil, fmt.Errorf("%w: empty package name in input", ErrInvalidInput)
 	}
 
-	statuses, err := s.obs.PacmanQuery(ctx, names)
+	statuses, err := s.obs.QueryPackages(ctx, names)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -51,16 +51,22 @@ func (s *Service) QueryPackages(ctx context.Context, names []string) (entries []
 }
 
 // deriveSource 把探查事实翻译为 source。
-// observer 只报布尔事实（Foreign），这层翻译属于 executor：
-// 将来换 apt 时 observer 换实现、翻译换地方，互不拖累。
+// observer 只报事实（Manager + Foreign），这层翻译属于 executor：
+// 将来换 dnf / 发行版迁移时 observer 换后端、翻译规则不动。
 // QueryPackages 与 AddPackage 共用（source 覆盖为空时后者也走它）。
+//
+//	source 是后端 id；pacman 的 foreign 包才是 aur。
+//	Manager 为空只可能来自手工构造的 PkgStatus——防御性归 unknown，
+//	不把空字符串写进清单。
 func deriveSource(st observer.PkgStatus) string {
 	switch {
 	case !st.Installed:
 		return SourceUnknown
-	case st.Foreign:
+	case st.Manager == "":
+		return SourceUnknown
+	case st.Manager == SourcePacman && st.Foreign:
 		return SourceAUR
 	default:
-		return SourcePacman
+		return st.Manager
 	}
 }

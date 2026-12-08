@@ -34,7 +34,8 @@ type AddResult struct {
 // 执法者（Upsert 在锁内还会再验一次 type），而提前校验与最终校验
 // 引用同一个函数（recorder.ValidType），镜像不存在，漂移不可能发生。
 // unchanged 照常落盘、revision 照常 +1——recorder 的既定语义，本包不做特判。
-// v1 假定目标环境有 pacman；无 pacman 机器的行为见 DESIGN 待定。
+// 包事实来自检测到的原生后端；没有可用后端时 observer 返回
+// ErrNoManager，本包原样透传——不猜、不写半条记录。
 func (s *Service) AddPackage(ctx context.Context, in AddInput) (AddResult, error) {
 	if in.Name == "" {
 		return AddResult{}, fmt.Errorf("%w: empty package name", ErrInvalidInput)
@@ -43,7 +44,7 @@ func (s *Service) AddPackage(ctx context.Context, in AddInput) (AddResult, error
 		return AddResult{}, fmt.Errorf("%w: invalid type %q", ErrInvalidInput, in.Type)
 	}
 
-	statuses, err := s.obs.PacmanQuery(ctx, []string{in.Name})
+	statuses, err := s.obs.QueryPackages(ctx, []string{in.Name})
 	if err != nil {
 		return AddResult{}, err
 	}

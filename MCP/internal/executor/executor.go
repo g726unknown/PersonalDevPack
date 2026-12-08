@@ -31,10 +31,12 @@ import (
 // 判别——每层只发明自己领域的新词，不重复别人的。
 var ErrInvalidInput = errors.New("invalid input")
 
-// source 值域（DESIGN.md 第 4 节）：pacman / aur / manual / unknown。
+// source 值域（DESIGN.md 第 4 节）：pacman / apt / aur / manual / unknown。
+// 前两者是后端 id；aur/manual/unknown 是翻译或人工声明。
 // 跨用例共享的词表（query 翻译、add 覆盖），所以住装配文件。
 const (
 	SourcePacman  = "pacman"
+	SourceAPT     = "apt"
 	SourceAUR     = "aur"
 	SourceManual  = "manual"
 	SourceUnknown = "unknown"

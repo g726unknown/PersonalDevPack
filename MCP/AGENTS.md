@@ -31,6 +31,7 @@
 - 状态目录由 `PDP_HOME` 决定，默认 `${XDG_DATA_HOME:-~/.local/share}/pdp`；测试一律指向临时目录。
 - 工具输出统一信封 `status / summary / data / warnings / manual_steps`；业务结果放 Out 返回，`error` 只表示真实故障。
 - 写操作使用 `revision` 乐观并发；不提供 `confirm: true` 之类的布尔确认参数。
+- 包管理器后端（阶段五拍板，2026-12-08）：运行时检测原生包管理器（`/etc/os-release` 的 ID/ID_LIKE + 工具存在性），第一梯队 `pacman` / `apt` / `dnf`；`source` 即后端 id；一机一个原生后端参与记账。验证约束：pacman 用本机只读探针，apt/dnf 只在 CI 容器里跑真实命令——本机零安装、零残留。检测阶段的 `--version` 探测属于检测本身，不计入“无后端时零命令”；零命令指零查询（`-Q` / `-Qm`）。不做包名映射表、不做 flatpak/snap 并存模型。
 
 ## 当前进度
 
@@ -67,6 +68,10 @@
 - [x] `internal/executor`：`InspectPaths` / `SetScope` 接线（卡 #13 完成，2026-11-24，executor 33 测试；`ErrInvalidScope` 哨兵、SetScope guardExec 负向断言、"断言钉行为不钉措辞"经验）
 - [x] `internal/mcpserver`：`pdp_path_inspect` / `pdp_scope_set` 上架 + 文案 + 真机 e2e（卡 #14 **完成**，2026-11-26 收卡——真实数据为证：ghostty 的 scope 于 11-24 由真实 agent 会话落档、带中文 reason 与 decided_at；随后经协议层回读核实）
 - [x] `internal/mcpserver`：自主/询问分界引导（补丁卡 #14b 完成，2026-11-24，instructions 两句 + guide 中文增节；安装位制品经协议探针核实）
+
+- [x] 修复：文件级 exclude 失效（2026-12-08）——`walker.excluded` 只判严格前缀，`p == e` 漏判；新增 `TestSyncExcludeFile`（旧代码红/新代码绿）。真实快照曾含 `opencode/service.json`、`GoLand2026.2/goland.key`，重编后重 sync 为 20261208T103344Z，manifest 与磁盘均已移除，源文件未动
+- [x] 修复：scope 绝对路径非规范化（2026-12-08）——`executor.expandScopePath` 对绝对路径统一 `filepath.Clean`（`~` 分支经 Join 已净化）；`TestBackupSyncCleansAbsolutePaths` 覆盖尾斜杠 / `..` / `//`，旧代码红（4 files）/ 新代码绿。修在展开层而非存档层：旧存档与手改串同样生效，存档保持判断原文
+- [x] 包管理器后端：接口 + 检测 + pacman 原样搬迁（卡 #19 **完成**，2026-12-08，185 测试（+9）；Arch 旧/新二进制同题对照逐字一致；两处口径裁定——检测阶段的 `--version` 探测不算“查询”，无后端时零 `-Q`/`-Qm`；空清单 `list_check` 保持零探查 + ok；映射命中但工具缺失时报 name + available:false）
 
 ## 构建与验证
 
@@ -114,6 +119,7 @@ M='{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextproto
 
 - stub 编码的是**假设**，且假设藏在多层里，真机各揭一层：locale（环境层，英文嗅探在中文 pacman 上失效）→ `LC_ALL=C` 修复；输出排版（格式层，版本横幅前有 ASCII logo，"取首行"把 logo 带进 Version）→ `pacmanVersionLine` 修复。完整链条见 2026-11-21/22 会话。
 - observer 每卡验收 = 单测全绿 + 设计会话在真机跑一条只读探针（临时测试文件，跑完即删，不入库）。探针不是仪式，是这层假设唯一被系统性对照现实的机会。
+- 测试也会撒谎：目录洞用例全绿，契约示例却是文件洞——先按契约的**两种形态**各钉一条（2026-12-08 的文件级 exclude 失效即此）。
 
 ## TODO
 
@@ -123,6 +129,7 @@ M='{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextproto
 
 ### 后续阶段
 
+- 阶段五（进行中，2026-12-08）：多发行版包管理器。第一梯队 pacman / apt / dnf，一机一个原生后端；`source` 值域扩展为后端 id；apt/dnf 用 CI 容器验证真实命令（跑完即弃，本机零安装）；恢复命令按后端写进 guide/README
 - 阶段三（进行中）：`internal/snapper` 快照引擎（唯一可 `Open`/`WriteFile` 用户文件的包）→ `pdp_backup_sync`（含 dry_run）+ 资源 `pdp://backup/manifest`。拍板（2026-11-24，同日修订）：**单快照**，每次 sync 顶掉上一份（快照是投影不是账本）；底线**先报告再决断**（照常复制 + `floor_included[]` 点名，处置交 LLM/用户）；symlink 按链接复制，目标内容须显式入 scope
 - `pdp_package_query` 扩展查询（`pacman -Si` / `-Qo`）
 - **恢复（改道，2026-11-24）**：不建 PDP 恢复工具——guide 文档化标准流程，执行交给 agent 宿主 shell，宿主审批 UI 充当确认层；PDP 保证 `PDP_HOME` 便携（`~` 路径随用户名，注意事项入 guide）+ 只读工具支持；真实恢复摩擦大则评估补建 `pdp_restore_*`（门不焊死）
@@ -132,7 +139,9 @@ M='{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextproto
 - ~~`list_show` 的 summary 复数语法~~（卡 #14 已修：`inventory: N active, M removed`）。
 - `capabilities` 里仍声明已弃用的 `logging:{}`（SDK 默认，待查关闭方式）。
 
+
 ## 待定问题
 
 - `capabilities` 中 `logging:{}` 能否关闭。
 - 备份目录结构与历史保留策略。
+- apt/dnf 的 CI 容器验证能否长期替代真机探针（本机零安装、零残留是硬约束）。

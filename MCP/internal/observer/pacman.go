@@ -1,8 +1,8 @@
 // Package observer 提供系统与包管理器的只读事实。
 //
 // 本包只报事实、不推导 source：“foreign → aur、未装 → unknown”这层
-// 翻译属于 executor。将来换 apt：observer 换实现、翻译规则换地方，
-// 互不拖累。
+// 翻译属于 executor。后端按发行版检测（manager.go）——pacman 是
+// Arch 系的实现；换 apt / dnf 时新增后端，翻译规则不动。
 package observer
 
 import (
@@ -15,16 +15,50 @@ import (
 	"strings"
 )
 
-// PkgStatus 是对一个包名探查后的事实，三个字段都是原始事实。
+// PkgStatus 是对一个包名探查后的事实，字段都是原始事实。
 // source 的推导不在这里，见包注释。
 type PkgStatus struct {
 	Name      string
 	Installed bool
 	Version   string // "name version" 的第二列
 	Foreign   bool   // 在 -Qm 输出中命中
+	Manager   string // 后端 id；由 Observer.QueryPackages 盖章，后端不填
 }
 
-// PacmanQuery 查询 names 的安装状态，只读、不写任何状态。
+// pacmanBackend 是 Arch 系的原生包管理器后端。
+type pacmanBackend struct{ exec Execer }
+
+// newPacman 返回挂载 ex 的 pacman 后端。
+func newPacman(ex Execer) Manager { return &pacmanBackend{exec: ex} }
+
+func (*pacmanBackend) ID() string { return "pacman" }
+
+// Family 是 os-release 中属于 Arch 系的 ID/ID_LIKE 值。
+// Manjaro 等派生版通常 ID_LIKE=arch，同样命中。
+func (*pacmanBackend) Family() []string { return []string{"arch"} }
+
+// Probe 探查 pacman 是否可用及其版本号。
+//
+// 不可用不是错误：exec.ErrNotFound → available=false, nil，
+// 没有 pacman 的机器上 system_info 照样要能回答其余问题；
+// 其他失败才是 error。空输出同样报 error：退出 0 却一个字不说，
+// 不允许静默报成“可用但版本未知”。
+func (p *pacmanBackend) Probe(ctx context.Context) (string, bool, error) {
+	out, _, err := p.exec.Run(ctx, "pacman", "--version")
+	if err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("pacman --version: %w", err)
+	}
+	v, ok := pacmanVersionLine(out)
+	if !ok {
+		return "", false, errors.New("pacman --version: no version banner found")
+	}
+	return v, true, nil
+}
+
+// Query 查询 names 的安装状态，只读、不写任何状态。
 //
 // 流程：输入检查（空输入不跑命令；空串拒绝）→ 去重保序 →
 // pacman -Q <names...> 拿已安装与版本 → pacman -Qm 一次全量拿
@@ -39,7 +73,7 @@ type PkgStatus struct {
 //
 // "was not found" 是英文文本嗅探，脆弱，但 pacman 没有机器可读的替代；
 // 文案变化时这里会把查询判为真实错误——宁误报，不误吞。
-func (o *Observer) PacmanQuery(ctx context.Context, names []string) ([]PkgStatus, error) {
+func (p *pacmanBackend) Query(ctx context.Context, names []string) ([]PkgStatus, error) {
 	// 输入检查在一切命令之前：空输入零命令，空串拒绝而不静默丢弃。
 	if len(names) == 0 {
 		return nil, nil
@@ -49,17 +83,10 @@ func (o *Observer) PacmanQuery(ctx context.Context, names []string) ([]PkgStatus
 	}
 
 	// 去重，保留首次出现的顺序。
-	seen := make(map[string]bool, len(names))
-	uniq := make([]string, 0, len(names))
-	for _, n := range names {
-		if !seen[n] {
-			seen[n] = true
-			uniq = append(uniq, n)
-		}
-	}
+	uniq := uniqueNames(names)
 
 	// pacman -Q：一条命令查所有名字。
-	qOut, qErrOut, err := o.exec.Run(ctx, "pacman", append([]string{"-Q"}, uniq...)...)
+	qOut, qErrOut, err := p.exec.Run(ctx, "pacman", append([]string{"-Q"}, uniq...)...)
 	if err != nil && !partialNotFound(qErrOut) {
 		// 二进制不存在（exec.ErrNotFound）与其他真实故障都从这里上报：
 		// 它们的 stderr 都不是 "was not found" 的形状。
@@ -68,7 +95,7 @@ func (o *Observer) PacmanQuery(ctx context.Context, names []string) ([]PkgStatus
 	installed := parseNameVersion(qOut)
 
 	// pacman -Qm：一次全量拿 foreign 名单，不逐包查。
-	mOut, mErrOut, err := o.exec.Run(ctx, "pacman", "-Qm")
+	mOut, mErrOut, err := p.exec.Run(ctx, "pacman", "-Qm")
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) || len(bytes.TrimSpace(mErrOut)) > 0 {
 			return nil, fmt.Errorf("pacman -Qm: %w", err)
@@ -116,4 +143,18 @@ func parseNameVersion(out []byte) map[string]string {
 		m[f[0]] = f[1]
 	}
 	return m
+}
+
+// pacmanVersionLine 在 pacman --version 的输出里定位版本横幅。
+// 真机首行是 " .--.      Pacman v7.1.0 - libalpm v16.0.1"——版本号
+// 不独占一行，直接取首行会把 ASCII logo 一起带回来（真机探针纠正的
+// 假设，stub 永远测不出来）。
+// "Pacman v" 横幅本身不受 locale 影响——本地化的只是版权行。
+func pacmanVersionLine(out []byte) (string, bool) {
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if i := strings.Index(line, "Pacman v"); i >= 0 {
+			return strings.TrimSpace(line[i:]), true
+		}
+	}
+	return "", false
 }

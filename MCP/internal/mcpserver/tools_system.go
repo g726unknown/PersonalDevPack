@@ -12,7 +12,7 @@ func (a *api) registerSystemTools(s *mcp.Server) {
 	mcp.AddTool(s,
 		&mcp.Tool{
 			Name:        "pdp_system_info",
-			Description: "Report facts about this machine: OS (id, name, version, kernel, arch), package manager (pacman availability and version), current user and home, PDP state directory, and PDP capabilities. Read-only; does not touch the package list.",
+			Description: "Report facts about this machine: OS (id, name, version, kernel, arch), detected native package manager (name, availability and version), current user and home, PDP state directory, and PDP capabilities. Read-only; does not touch the package list.",
 			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		},
 		a.systemInfo,
@@ -50,7 +50,7 @@ type systemInfoOut struct {
 	PackageManager sysPackageManager `json:"package_manager"`
 	User           sysUser           `json:"user"`
 	Paths          sysPaths          `json:"paths"`
-	Capabilities   []string          `json:"capabilities"` // v1 只报告 pacman 可用性
+	Capabilities   []string          `json:"capabilities"` // 检测到的可用后端列表；空 = 无可用后端
 }
 
 // systemFacts 组装系统事实的线上形态——system_info 工具与
@@ -64,11 +64,12 @@ func (a *api) systemFacts(ctx context.Context) (systemInfoOut, error) {
 	}
 
 	caps := []string{} // capabilities 恒非 nil：空是"无可用后端"的事实
-	if info.Pacman.Available {
-		caps = append(caps, "pacman")
+	if info.PackageManager.Available {
+		caps = append(caps, info.PackageManager.Name)
 	}
 
 	return systemInfoOut{
+		envelope: envelope{Warnings: info.Warnings},
 		OS: sysOS{
 			ID:      info.OSID,
 			Name:    info.OSPrettyName,
@@ -77,9 +78,9 @@ func (a *api) systemFacts(ctx context.Context) (systemInfoOut, error) {
 			Arch:    info.Arch,
 		},
 		PackageManager: sysPackageManager{
-			Name:      "pacman",
-			Version:   info.Pacman.Version,
-			Available: info.Pacman.Available,
+			Name:      info.PackageManager.Name,
+			Version:   info.PackageManager.Version,
+			Available: info.PackageManager.Available,
 		},
 		User:         sysUser{Name: info.UserName, Home: info.Home},
 		Paths:        sysPaths{StateDir: a.cfg.StateDir},
@@ -95,11 +96,14 @@ func (a *api) systemInfo(ctx context.Context, _ *mcp.CallToolRequest, _ systemIn
 		return nil, systemInfoOut{}, err
 	}
 
-	pacmanWord := "pacman unavailable"
-	if out.PackageManager.Available {
-		pacmanWord = "pacman available"
+	pmWord := "no supported package manager"
+	switch {
+	case out.PackageManager.Name != "" && out.PackageManager.Available:
+		pmWord = out.PackageManager.Name + " available"
+	case out.PackageManager.Name != "":
+		pmWord = out.PackageManager.Name + " unavailable"
 	}
 	out.Status = StatusOK
-	out.Summary = fmt.Sprintf("%s (%s), %s", out.OS.Name, out.OS.ID, pacmanWord)
+	out.Summary = fmt.Sprintf("%s (%s), %s", out.OS.Name, out.OS.ID, pmWord)
 	return nil, out, nil
 }

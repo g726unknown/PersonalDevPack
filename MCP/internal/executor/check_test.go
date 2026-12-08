@@ -38,6 +38,8 @@ func TestCheckListMixedStates(t *testing.T) {
 			return []byte("neovim 0.11.2\nhtop 3.5.0\n"), nil, nil
 		case "-Qm":
 			return nil, nil, nil
+		case "--version":
+			return []byte("Pacman v7.1.0 - libalpm v16.0.1\n"), nil, nil
 		}
 		return nil, nil, fmt.Errorf("unexpected args %v", args)
 	}}
@@ -188,6 +190,8 @@ func TestCheckListActualSourceValues(t *testing.T) {
 			return []byte("neovim 0.11.2\nvscodium 1.90.0\n"), nil, nil
 		case "-Qm":
 			return []byte("vscodium 1.90.0\n"), nil, nil
+		case "--version":
+			return []byte("Pacman v7.1.0 - libalpm v16.0.1\n"), nil, nil
 		}
 		return nil, nil, fmt.Errorf("unexpected args %v", args)
 	}}
@@ -214,6 +218,42 @@ func TestCheckListActualSourceValues(t *testing.T) {
 	}
 	if byName["ghost"].ActualSource != SourceUnknown {
 		t.Errorf("ghost.ActualSource = %q, want %q", byName["ghost"].ActualSource, SourceUnknown)
+	}
+}
+
+// 卡 #20：跨管理器事实并列——清单记录 pacman，当前机器实际是 apt。
+// 两个 source 各自如实报告，不判定“迁移是否成功”。
+func TestCheckListCrossManager(t *testing.T) {
+	stub := &stubExec{run: func(name string, args []string) ([]byte, []byte, error) {
+		switch name {
+		case "apt":
+			if len(args) == 1 && args[0] == "--version" {
+				return []byte("apt 2.7.14 (amd64)\n"), nil, nil
+			}
+		case "dpkg-query":
+			return []byte("neovim\t0.11.2\tii \n"), nil, nil
+		}
+		return nil, nil, fmt.Errorf("unexpected %s %v", name, args)
+	}}
+	svc, rec := newTestServiceWithOSRelease(t, stub, "ID=ubuntu\nPRETTY_NAME=\"Ubuntu\"\n")
+	seedEntry(t, rec, "neovim", "0.11.2", SourcePacman)
+
+	res, err := svc.CheckList(context.Background())
+	if err != nil {
+		t.Fatalf("CheckList() error = %v", err)
+	}
+	if len(res.Entries) != 1 {
+		t.Fatalf("len(Entries) = %d, want 1", len(res.Entries))
+	}
+	e := res.Entries[0]
+	if e.RecordedSource != SourcePacman {
+		t.Errorf("RecordedSource = %q, want %q", e.RecordedSource, SourcePacman)
+	}
+	if e.ActualSource != SourceAPT {
+		t.Errorf("ActualSource = %q, want %q", e.ActualSource, SourceAPT)
+	}
+	if !e.Installed || e.ActualVersion != "0.11.2" {
+		t.Errorf("Installed/ActualVersion = %v/%q, want true/0.11.2", e.Installed, e.ActualVersion)
 	}
 }
 

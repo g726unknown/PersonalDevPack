@@ -14,7 +14,7 @@
 
 第三版追加：**把存档的判断变成真备份**——时间戳快照、哈希 diff、单向同步、失败不伤旧账（阶段三）。
 
-包含 9 个工具（8 旧 + `pdp_backup_sync`）与 4 份资源（增 `pdp://backup/manifest`）；**恢复不以工具形态提供**（改道决策，见 §7）。
+包含 9 个工具（8 旧 + `pdp_backup_sync`）与 4 份资源（增 `pdp://backup/manifest`）；**恢复不以工具形态提供**（改道决策，见 §7）；包管理器在运行时检测（阶段五，见 §9）——同一个二进制在 Arch / Debian / Fedora 上分别使用 `pacman` / `apt` / `dnf`。
 
 ## 2. 协议与身份
 
@@ -100,7 +100,7 @@
 
 `type` 是**语义分类**，系统无法推导：`devtool` 编辑器与命令行工具、`runtime` 语言工具链、`service` 常驻服务与数据库、`other` 兜底。它决定清单分组，也决定恢复阶段是否需要提示"启用/启动服务"。
 
-来源判断：`pacman -Q` 命中即已安装；同时命中 `pacman -Qm`（foreign）为 `aur`，否则 `pacman`；未安装时默认 `unknown`，调用方可声明 `manual`。`version` 与 `source` 只来自探查，不接受模型编造。
+安装状态、版本与来源由本机检测到的包管理器后端查询（§9）：`pacman` 后端命中 `pacman -Q` 即已安装，同时命中 `pacman -Qm`（foreign）记 `aur`，否则 `pacman`；`apt` / `dnf` 后端各报自己的 id，`foreign` 恒为 false。未安装时默认 `unknown`，调用方可声明 `manual`。`version` 与 `source` 只来自探查，不接受模型编造。
 
 `checked_at` 仅在 `added` / `updated` / `restored` 时刷新（`unchanged` 一个字段都不动）。`list_check` 是只读操作，不写任何字段，避免只读调用导致 `revision` 跳动。
 
@@ -109,13 +109,13 @@
 ### `pdp_system_info`（L0）
 
 - 入参：无
-- 出参：`os{id,name,version,kernel,arch}`（`id` 为 os-release 的 ID 如 `arch`，`name` 为 PRETTY_NAME，`version` 为 VERSION_ID、滚动发行版为空是事实）、`package_manager{name,version,available}`、`user{name,home}`、`paths{state_dir}`、`capabilities[]`（v1 只报告 `pacman` 可用性：有则 `["pacman"]`，无则 `[]`）
+- 出参：`os{id,name,version,kernel,arch}`（`id` 为 os-release 的 ID 如 `arch`，`name` 为 PRETTY_NAME，`version` 为 VERSION_ID、滚动发行版为空是事实）、`package_manager{name,version,available}`（`name` 为检测到的后端 id：`pacman` / `apt` / `dnf`；映射命中但工具缺失时 `name` 保留后端 id、`available:false`；完全无映射且探测不到任何后端时 `name` 为空）、`user{name,home}`、`paths{state_dir}`、`capabilities[]`（本机检测到的后端列表；没有则为 `[]`）
 
 ### `pdp_package_query`（L0，批量）
 
 - 入参：`names[]`
-- 行为：只查系统，不读写清单
-- 出参：`entries[]{name, installed, version, source, foreign}` 覆盖每个请求的名字；`missing[]` 是其中未安装名字的便利清单，信息不重复
+- 行为：经本机后端只查系统，不读写清单；没有受支持后端时返回明确错误
+- 出参：`entries[]{name, installed, version, source, foreign}` 覆盖每个请求的名字；`source` 为后端 id（`pacman` / `aur` / `apt` / `dnf` …）；`missing[]` 是其中未安装名字的便利清单，信息不重复
 - 同一份逻辑供 `list_add` 内部复用；`source` 翻译（foreign→aur）属于 executor，observer 只报事实
 
 ### `pdp_list_add`（L1，单个）
@@ -124,6 +124,7 @@
 - 行为：探查系统 → `List.Upsert`；`recorded_at` 首次写入后永不重置；`checked_at` 仅在 `added` / `updated` / `restored` 时刷新，`unchanged` 不发生任何字段变更；`type` / `version` / `source` 以调用方传入为准（想保持原值就传原值）；曾移除的条目再次 upsert 为 `restored`
 - 出参：`action: added|updated|unchanged|restored`、包的最新记录、`revision`
 - 未安装：仍然记录，`version` 为空并给 warning
+- 没有受支持后端：明确错误（同 `pdp_package_query`）
 - 失败：`conflict`（revision 不符）、`rejected`（空名、非法类型）
 
 ### `pdp_list_remove`（L1，单个）
@@ -136,8 +137,8 @@
 ### `pdp_list_check`（L0）
 
 - 入参：无（检查所有未移除的条目）
-- 行为：只读，不写清单，只报告事实
-- 出参：`revision`、`entries[]{name, recorded_version, installed, actual_version, recorded_source, actual_source}`
+- 行为：经本机后端只读比对，不写清单，只报告事实；空清单零探查（没有可核对的东西，即使没有受支持后端也返回 ok）
+- 出参：`revision`、`entries[]{name, recorded_version, installed, actual_version, recorded_source, actual_source}`（`actual_source` 为实际后端 id；跨发行版迁移时与 `recorded_source` 不同是事实，不是错误）
 - **不做判定**：是否算漂移由 LLM 结合上下文决定（"记录时就没装"与"装了又被删"在事实层面相同）
 - 不扫描"系统有但清单没有"的软件
 
@@ -188,9 +189,20 @@ v1 不做资源模板和订阅。
 
 ## 7. 明确不做
 
-通用 shell 执行、整机软件扫描、**恢复工具**（改道决策 2026-11-24：恢复流程由 guide 文档化，执行交给 agent 的宿主 shell——`cp`/`pacman -S` 走宿主字节管道、内容不进上下文，宿主的命令审批 UI 就是 L2 确认层；PDP 提供便携真相源与只读工具。若真实恢复摩擦大，`pdp_restore_*` 可补建，门不焊死）、**任何把文件内容送进模型上下文的工具**（永久边界，见 §1 硬边界；备份复制是程序字节管道——路径与哈希进上下文，内容不进）。
+通用 shell 执行、整机软件扫描、**跨发行版包名映射表**（Debian 的 `fd-find` ≠ Arch 的 `fd`；恢复由 agent 重新规划，PDP 只存事实）、**flatpak/snap/brew 等与原生管理器并存的多管理器模型**（阶段五只做一机一个原生后端）、**恢复工具**（改道决策 2026-11-24：恢复流程由 guide 文档化，执行交给 agent 的宿主 shell——`cp`/`pacman -S` 走宿主字节管道、内容不进上下文，宿主的命令审批 UI 就是 L2 确认层；PDP 提供便携真相源与只读工具。若真实恢复摩擦大，`pdp_restore_*` 可补建，门不焊死）、**任何把文件内容送进模型上下文的工具**（永久边界，见 §1 硬边界；备份复制是程序字节管道——路径与哈希进上下文，内容不进）。
 
 ## 8. 待定
 
 - `capabilities` 中 `logging:{}` 能否关闭。
-- pacman 不可用的机器上 `list_add` / `list_check` 的行为（v1 假定目标环境有 pacman，探查失败如实报错）。
+- `rpm-ostree` / `nix` / `emerge` 等形态不同的管理器是否值得支持（见 §9 的支持范围）。
+
+## 9. 包管理器后端（阶段五，2026-12-08 拍板）
+
+同一个二进制在常见发行版上使用本机原生包管理器；PDP 不安装任何东西，备份侧不受影响。
+
+- **支持范围**：第一梯队 `pacman`（Arch 系）、`apt`（Debian 系）、`dnf`（Fedora 系）；`zypper`、`apk` 随后。`rpm-ostree`、`nix`、`emerge`、`xbps` 等形态不同的管理器不承诺。
+- **检测**：读 `/etc/os-release` 的 `ID` / `ID_LIKE` 映射后端，再用 `--version` 确认工具存在；映射不到时按固定顺序探测已知后端，选中结果如实出现在 `pdp_system_info`。多个后端命中同一家族时取注册序第一个并给 warning；os-release 命中优先于探测——装在异构系统上的工具不属于本机原生后端。
+- **一机一个原生后端**：同一时刻只有一个后端参与记账；`source` 就是后端 id（值域见 §4）。不做多后端部分成功——查询失败即真实故障。
+- **没有受支持后端**：`pdp_system_info` 报 `available:false`、`capabilities:[]`；`pdp_list_add`、`pdp_package_query` 与非空清单的 `pdp_list_check` 返回明确错误，不猜测（空清单的 `list_check` 没有可核对的东西，照旧返回 ok 0 entries——既有规则优先）。
+- **跨发行版不是恢复契约**：清单里的 `source` 只陈述"记录时由谁管理"；新机器上包名缺失由 agent 用 `pdp_package_query` 核对、与用户商量替代，PDP 不建包名映射表。
+- **恢复命令按后端给出**：`sudo pacman -S` / `sudo apt install` / `sudo dnf install`（后续 `zypper install` / `apk add`），写进 guide 与 README。

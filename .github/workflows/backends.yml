@@ -1,0 +1,51 @@
+name: backends
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: unit
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: MCP
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: MCP/go.mod
+          cache-dependency-path: MCP/go.sum
+      - name: go test
+        run: go test ./... -count=1
+      - name: go vet
+        run: go vet ./...
+
+  real:
+    name: real backends
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: MCP
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: MCP/go.mod
+          cache-dependency-path: MCP/go.sum
+
+      - name: real apt (native Ubuntu)
+        env:
+          PDP_REAL_PKG: apt
+        run: go test ./internal/observer -run TestReal -count=1 -v
+
+      - name: real pacman (archlinux container)
+        env:
+          PDP_REAL_PKG: pacman
+          PDP_REAL_IMAGE: archlinux:base
+        run: go test ./internal/observer -run TestReal -count=1 -v

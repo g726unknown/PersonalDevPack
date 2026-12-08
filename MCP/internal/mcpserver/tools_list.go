@@ -18,7 +18,7 @@ func (a *api) registerListTools(s *mcp.Server) {
 	mcp.AddTool(s,
 		&mcp.Tool{
 			Name:        "pdp_list_add",
-			Description: "Record one package in the PDP list (list.json). Probes pacman for version/source, then upserts the entry; the list's revision is incremented. Requires base_revision from your last read of the list; stale values are rejected as conflict. Re-adding a soft-removed package restores it.",
+			Description: "Record one package in the PDP list (list.json). Probes the detected native package manager for version/source, then upserts the entry; the list's revision is incremented. Requires base_revision from your last read of the list; stale values are rejected as conflict. Re-adding a soft-removed package restores it.",
 			Annotations: &mcp.ToolAnnotations{IdempotentHint: true},
 		},
 		a.listAdd,
@@ -114,7 +114,7 @@ func (a *api) listShow(ctx context.Context, _ *mcp.CallToolRequest, _ listShowIn
 type listAddIn struct {
 	Name         string `json:"name"             jsonschema:"pacman package name, e.g. neovim"`
 	Type         string `json:"type"             jsonschema:"classification: devtool | runtime | service | other"`
-	Source       string `json:"source,omitempty" jsonschema:"optional override: pacman | aur | manual | unknown; leave empty for auto-detection"`
+	Source       string `json:"source,omitempty" jsonschema:"optional override: pacman | apt | aur | manual | unknown; leave empty for auto-detection"`
 	BaseRevision int    `json:"base_revision"    jsonschema:"the revision you last read (pdp_list_show); stale values are rejected"`
 }
 

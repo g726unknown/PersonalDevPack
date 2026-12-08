@@ -12,7 +12,7 @@ func (a *api) registerPackageTools(s *mcp.Server) {
 	mcp.AddTool(s,
 		&mcp.Tool{
 			Name:        "pdp_package_query",
-			Description: "Query the local system (pacman -Q / -Qm) for the given package names. Read-only: does not read or write the PDP list. Returns one entry per requested name plus a convenience list of names that are not installed.",
+			Description: "Query the local system (pacman / apt / dnf, auto-detected) for the given package names. Read-only: does not read or write the PDP list. Returns one entry per requested name plus a convenience list of names that are not installed.",
 			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		},
 		a.packageQuery,

@@ -2,10 +2,8 @@ package observer
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"os/user"
 	"strings"
 )
@@ -16,12 +14,13 @@ import (
 // 路径单独打读路径（解析规则另由 parseOSRelease + testdata 验证）。
 const defaultOSReleasePath = "/etc/os-release"
 
-// PacmanInfo 是 pacman 可用性的事实。
-// Available=false 是合法状态：没有 pacman 的机器上 system_info
-// 仍要能回答其余问题，不可用不是错误。
-type PacmanInfo struct {
+// PackageManagerInfo 是检测到的原生后端事实。
+// Name 为空表示没有受支持后端；Available=false 是合法状态：
+// 没有包管理器的机器上 system_info 仍要能回答其余问题。
+type PackageManagerInfo struct {
+	Name      string // 后端 id："pacman" / "apt" / "dnf"；无后端时为空
+	Version   string // 后端 --version 的版本横幅
 	Available bool
-	Version   string // 版本横幅 "Pacman v7.1.0 - libalpm v16.0.1"（首行带 ASCII logo，见 pacmanVersionLine）
 }
 
 // SystemInfo 是 pdp_system_info 的全部观察性事实。
@@ -29,42 +28,22 @@ type PacmanInfo struct {
 // 它们来自装配层（main 解析 PDP_HOME、注册工具），
 // 不是观察来的——观察者只报事实。
 type SystemInfo struct {
-	OSID         string // os-release 的 ID: "arch"
-	OSPrettyName string // PRETTY_NAME: "Arch Linux"
-	OSVersionID  string // VERSION_ID；滚动发行版为空——空是事实，不是错误
-	Kernel       string // uname -r
-	Arch         string // uname -m
-	UserName     string
-	Home         string
-	Pacman       PacmanInfo
-}
-
-// PacmanVersion 探查 pacman 是否可用及其版本号。
-//
-// 不可用不是错误：exec.ErrNotFound → PacmanInfo{Available:false}, nil，
-// 没有 pacman 的机器上 system_info 照样要能回答其余问题；
-// 其他失败才是 error。空输出同样报 error：退出 0 却一个字不说，
-// 不允许静默报成“可用但版本未知”。
-func (o *Observer) PacmanVersion(ctx context.Context) (PacmanInfo, error) {
-	out, _, err := o.exec.Run(ctx, "pacman", "--version")
-	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return PacmanInfo{Available: false}, nil
-		}
-		return PacmanInfo{}, fmt.Errorf("pacman --version: %w", err)
-	}
-	v, ok := pacmanVersionLine(out)
-	if !ok {
-		return PacmanInfo{}, errors.New("pacman --version: no version banner found")
-	}
-	return PacmanInfo{Available: true, Version: v}, nil
+	OSID           string // os-release 的 ID: "arch"
+	OSPrettyName   string // PRETTY_NAME: "Arch Linux"
+	OSVersionID    string // VERSION_ID；滚动发行版为空——空是事实，不是错误
+	Kernel         string // uname -r
+	Arch           string // uname -m
+	UserName       string
+	Home           string
+	PackageManager PackageManagerInfo
+	Warnings       []string // 检测过程需要解释时非空（回退探测、多后端歧义）
 }
 
 // SystemInfo 组合四条取数路线：
 //
 //	os-release → 读文件 + 纯解析，不起子进程（比跑命令少一个依赖）
+//	detectManager → 按 ID/ID_LIKE 选后端，Probe 确认可用性（如 pacman --version）
 //	uname -r / uname -m → 走 Execer
-//	pacman --version → 走 Execer
 //	os/user.Current → stdlib 直调，不注入
 //
 // os/user 不注入是刻意的：为它造假实现属于“为可测而可测”——
@@ -72,11 +51,18 @@ func (o *Observer) PacmanVersion(ctx context.Context) (PacmanInfo, error) {
 // 完全 stub 测试，OS 与用户字段的测试断言放宽为非空，
 // 完整验收靠真机探针。
 func (o *Observer) SystemInfo(ctx context.Context) (SystemInfo, error) {
-	raw, err := readOSRelease(defaultOSReleasePath)
+	raw, err := readOSRelease(o.osReleasePath)
 	if err != nil {
 		return SystemInfo{}, err
 	}
-	id, pretty, versionID := parseOSRelease(raw)
+	return o.systemInfo(ctx, raw)
+}
+
+// systemInfo 从已读入的 os-release 组装系统事实。
+// 拆出参数是为了让检测能在测试里用假 os-release：生产路径恒为
+// defaultOSReleasePath，测试不能、也不该改真实机器的发行版身份。
+func (o *Observer) systemInfo(ctx context.Context, osRelease []byte) (SystemInfo, error) {
+	id, _, pretty, versionID := parseOSRelease(osRelease)
 
 	// 不合并成 uname -rm：单字段输出没有解析歧义，
 	// 也不依赖对“flag 顺序如何影响输出顺序”的记忆。
@@ -89,9 +75,17 @@ func (o *Observer) SystemInfo(ctx context.Context) (SystemInfo, error) {
 		return SystemInfo{}, fmt.Errorf("uname -m: %w", err)
 	}
 
-	pv, err := o.PacmanVersion(ctx)
+	sel, err := detectManager(ctx, o.exec, osRelease)
 	if err != nil {
 		return SystemInfo{}, err
+	}
+	pm := PackageManagerInfo{Version: sel.Version, Available: sel.Available}
+	var warnings []string
+	if sel.Manager != nil {
+		pm.Name = sel.Manager.ID()
+	}
+	if sel.Warning != "" {
+		warnings = []string{sel.Warning}
 	}
 
 	u, err := user.Current()
@@ -100,14 +94,15 @@ func (o *Observer) SystemInfo(ctx context.Context) (SystemInfo, error) {
 	}
 
 	return SystemInfo{
-		OSID:         id,
-		OSPrettyName: pretty,
-		OSVersionID:  versionID,
-		Kernel:       strings.TrimSpace(string(krOut)),
-		Arch:         strings.TrimSpace(string(kmOut)),
-		UserName:     u.Username,
-		Home:         u.HomeDir,
-		Pacman:       pv,
+		OSID:           id,
+		OSPrettyName:   pretty,
+		OSVersionID:    versionID,
+		Kernel:         strings.TrimSpace(string(krOut)),
+		Arch:           strings.TrimSpace(string(kmOut)),
+		UserName:       u.Username,
+		Home:           u.HomeDir,
+		PackageManager: pm,
+		Warnings:       warnings,
 	}, nil
 }
 
@@ -125,7 +120,8 @@ func readOSRelease(path string) ([]byte, error) {
 // parseOSRelease 解析 freedesktop KEY=VALUE 格式，纯函数、零 IO：
 // 按行拆、首个 = 分割（值里可以有 =）、剥离首尾引号；
 // # 注释行与无 = 的畸形行忽略。
-func parseOSRelease(raw []byte) (id, pretty, versionID string) {
+// ID_LIKE 保留原串（检测层按空格拆成家族集合）。
+func parseOSRelease(raw []byte) (id, idLike, pretty, versionID string) {
 	for line := range strings.SplitSeq(string(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || line[0] == '#' {
@@ -138,13 +134,15 @@ func parseOSRelease(raw []byte) (id, pretty, versionID string) {
 		switch key {
 		case "ID":
 			id = unquote(val)
+		case "ID_LIKE":
+			idLike = unquote(val)
 		case "PRETTY_NAME":
 			pretty = unquote(val)
 		case "VERSION_ID":
 			versionID = unquote(val)
 		}
 	}
-	return id, pretty, versionID
+	return id, idLike, pretty, versionID
 }
 
 // unquote 剥离 os-release 规范允许的首尾双引号（恰好一对）。
@@ -153,18 +151,4 @@ func unquote(v string) string {
 		return v[1 : len(v)-1]
 	}
 	return v
-}
-
-// pacmanVersionLine 在 pacman --version 的输出里定位版本横幅。
-// 真机首行是 " .--.      Pacman v7.1.0 - libalpm v16.0.1"——版本号
-// 不独占一行，直接取首行会把 ASCII logo 一起带回来（真机探针纠正的
-// 假设，stub 永远测不出来）。
-// "Pacman v" 横幅本身不受 locale 影响——本地化的只是版权行。
-func pacmanVersionLine(out []byte) (string, bool) {
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if i := strings.Index(line, "Pacman v"); i >= 0 {
-			return strings.TrimSpace(line[i:]), true
-		}
-	}
-	return "", false
 }

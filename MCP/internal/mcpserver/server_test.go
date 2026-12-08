@@ -111,7 +111,13 @@ func newSessionWithHome(t *testing.T, exec observer.Execer, home string) (*mcp.C
 	t.Helper()
 	dir := t.TempDir()
 	rec := recorder.Open(dir)
-	svc := executor.New(observer.New(exec), rec, pathobserver.New(home), snapper.New(t.TempDir(), home), home)
+	// 发行版身份固定为 Arch：单测的 stub 都是 pacman 形状，
+	// 不能让 Ubuntu runner 的 /etc/os-release 改选 apt。
+	release := filepath.Join(t.TempDir(), "os-release")
+	if err := os.WriteFile(release, []byte("ID=arch\nPRETTY_NAME=\"Arch Linux\"\n"), 0o644); err != nil {
+		t.Fatalf("write os-release: %v", err)
+	}
+	svc := executor.New(observer.NewWithOSRelease(exec, release), rec, pathobserver.New(home), snapper.New(t.TempDir(), home), home)
 
 	srv := mcp.NewServer(&mcp.Implementation{Name: "pdp-test", Version: "0"}, nil)
 	Register(srv, svc, Config{StateDir: dir})
@@ -264,6 +270,9 @@ func TestSystemInfo(t *testing.T) {
 	if out.OS.Kernel != "6.12.1-arch1-1" || out.OS.Arch != "x86_64" {
 		t.Errorf("OS.Kernel/Arch = %q/%q, want 6.12.1-arch1-1/x86_64", out.OS.Kernel, out.OS.Arch)
 	}
+	if out.PackageManager.Name != "pacman" {
+		t.Errorf("PackageManager.Name = %q, want pacman（检测结果）", out.PackageManager.Name)
+	}
 	if !out.PackageManager.Available || out.PackageManager.Version == "" {
 		t.Errorf("PackageManager = %+v, want available with version", out.PackageManager)
 	}
@@ -300,6 +309,41 @@ func TestSystemInfoPacmanMissing(t *testing.T) {
 	}
 	if out.Capabilities == nil || len(out.Capabilities) != 0 {
 		t.Errorf("Capabilities = %v, want non-nil empty", out.Capabilities)
+	}
+}
+
+// 卡 #19：没有可用后端时三个包工具返回明确错误（IsError），
+// 不是空结果、也不是 rejected。
+func TestNoManagerToolsError(t *testing.T) {
+	st := &stubExec{run: func(name string, _ []string) ([]byte, []byte, error) {
+		return nil, nil, fmt.Errorf("exec %s: %w", name, exec.ErrNotFound)
+	}}
+	cs, rec, _ := newSessionWith(t, st)
+	seed(t, rec, "neovim", recorder.TypeDevTool)
+
+	cases := []struct {
+		tool string
+		args map[string]any
+	}{
+		{"pdp_package_query", map[string]any{"names": []string{"neovim"}}},
+		{"pdp_list_add", map[string]any{"name": "htop", "type": "other", "base_revision": 1}},
+		{"pdp_list_check", map[string]any{}},
+	}
+	for _, tc := range cases {
+		res, _ := callTool[map[string]any](t, cs, tc.tool, tc.args)
+		if !res.IsError {
+			t.Errorf("%s IsError = false, want true（无后端是明确错误）", tc.tool)
+			continue
+		}
+		msg := ""
+		for _, c := range res.Content {
+			if txt, ok := c.(*mcp.TextContent); ok {
+				msg += txt.Text
+			}
+		}
+		if !strings.Contains(msg, "no supported package manager detected") {
+			t.Errorf("%s error = %q, want 明确的无后端错误", tc.tool, msg)
+		}
 	}
 }
 

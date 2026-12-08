@@ -55,9 +55,9 @@ func assertStatuses(t *testing.T, got, want []PkgStatus) {
 
 func TestPacmanQueryAllInstalled(t *testing.T) {
 	stub := pacmanStub("neovim 0.11.2\nhtop 3.4.0\n", "", nil, "")
-	o := New(stub)
+	q := newPacman(stub)
 
-	got, err := o.PacmanQuery(context.Background(), []string{"neovim", "htop"})
+	got, err := q.Query(context.Background(), []string{"neovim", "htop"})
 	if err != nil {
 		t.Fatalf("PacmanQuery() error = %v, want nil", err)
 	}
@@ -78,9 +78,9 @@ func TestPacmanQueryPartialNotFoundIsNotAnError(t *testing.T) {
 		errors.New("exit status 1"),
 		"",
 	)
-	o := New(stub)
+	q := newPacman(stub)
 
-	got, err := o.PacmanQuery(context.Background(), []string{"neovim", "htop"})
+	got, err := q.Query(context.Background(), []string{"neovim", "htop"})
 	if err != nil {
 		t.Fatalf("PacmanQuery() error = %v, want nil", err)
 	}
@@ -98,9 +98,9 @@ func TestPacmanQueryForeignFlag(t *testing.T) {
 		"", nil,
 		"unrelated-aur 2.1\nvisual-studio-code-bin 1.90.0\n",
 	)
-	o := New(stub)
+	q := newPacman(stub)
 
-	got, err := o.PacmanQuery(context.Background(), []string{"neovim", "visual-studio-code-bin"})
+	got, err := q.Query(context.Background(), []string{"neovim", "visual-studio-code-bin"})
 	if err != nil {
 		t.Fatalf("PacmanQuery() error = %v, want nil", err)
 	}
@@ -114,9 +114,9 @@ func TestPacmanQueryPacmanMissing(t *testing.T) {
 	stub := &stubExec{run: func(name string, _ []string) ([]byte, []byte, error) {
 		return nil, nil, fmt.Errorf("exec %s: %w", name, exec.ErrNotFound)
 	}}
-	o := New(stub)
+	q := newPacman(stub)
 
-	got, err := o.PacmanQuery(context.Background(), []string{"neovim"})
+	got, err := q.Query(context.Background(), []string{"neovim"})
 	if err == nil {
 		t.Fatal("PacmanQuery() error = nil, want error")
 	}
@@ -137,9 +137,9 @@ func TestPacmanQueryRealErrorIsNotSwallowed(t *testing.T) {
 		errors.New("exit status 1"),
 		"",
 	)
-	o := New(stub)
+	q := newPacman(stub)
 
-	got, err := o.PacmanQuery(context.Background(), []string{"neovim"})
+	got, err := q.Query(context.Background(), []string{"neovim"})
 	if err == nil {
 		t.Fatal("PacmanQuery() error = nil, want error")
 	}
@@ -150,9 +150,9 @@ func TestPacmanQueryRealErrorIsNotSwallowed(t *testing.T) {
 
 func TestPacmanQueryNoNamesRunsNothing(t *testing.T) {
 	stub := pacmanStub("", "", nil, "") // 不应被调用
-	o := New(stub)
+	q := newPacman(stub)
 
-	got, err := o.PacmanQuery(context.Background(), nil)
+	got, err := q.Query(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("PacmanQuery(nil) error = %v, want nil", err)
 	}
@@ -166,9 +166,9 @@ func TestPacmanQueryNoNamesRunsNothing(t *testing.T) {
 
 func TestPacmanQueryEmptyNameRejectedBeforeAnyCommand(t *testing.T) {
 	stub := pacmanStub("", "", nil, "") // 不应被调用
-	o := New(stub)
+	q := newPacman(stub)
 
-	got, err := o.PacmanQuery(context.Background(), []string{"neovim", ""})
+	got, err := q.Query(context.Background(), []string{"neovim", ""})
 	if err == nil {
 		t.Fatal("PacmanQuery() error = nil, want error")
 	}
@@ -187,9 +187,9 @@ func TestPacmanQueryIgnoresMalformedLines(t *testing.T) {
 		"", nil,
 		"single\n",
 	)
-	o := New(stub)
+	q := newPacman(stub)
 
-	got, err := o.PacmanQuery(context.Background(), []string{"neovim", "htop"})
+	got, err := q.Query(context.Background(), []string{"neovim", "htop"})
 	if err != nil {
 		t.Fatalf("PacmanQuery() error = %v, want nil", err)
 	}
@@ -201,9 +201,9 @@ func TestPacmanQueryIgnoresMalformedLines(t *testing.T) {
 
 func TestPacmanQueryDedupsKeepingFirstOrder(t *testing.T) {
 	stub := pacmanStub("b 2.0\na 1.0\n", "", nil, "")
-	o := New(stub)
+	q := newPacman(stub)
 
-	got, err := o.PacmanQuery(context.Background(), []string{"b", "a", "b"})
+	got, err := q.Query(context.Background(), []string{"b", "a", "b"})
 	if err != nil {
 		t.Fatalf("PacmanQuery() error = %v, want nil", err)
 	}
@@ -230,9 +230,9 @@ func TestPacmanQueryNoForeignPackagesIsNotAnError(t *testing.T) {
 			return nil, nil, fmt.Errorf("unexpected args %v", args)
 		}
 	}}
-	o := New(stub)
+	q := newPacman(stub)
 
-	got, err := o.PacmanQuery(context.Background(), []string{"neovim"})
+	got, err := q.Query(context.Background(), []string{"neovim"})
 	if err != nil {
 		t.Fatalf("PacmanQuery() error = %v, want nil", err)
 	}
@@ -253,9 +253,9 @@ func TestPacmanQueryForeignDBErrorIsAnError(t *testing.T) {
 			return nil, nil, fmt.Errorf("unexpected args %v", args)
 		}
 	}}
-	o := New(stub)
+	q := newPacman(stub)
 
-	if _, err := o.PacmanQuery(context.Background(), []string{"neovim"}); err == nil {
+	if _, err := q.Query(context.Background(), []string{"neovim"}); err == nil {
 		t.Fatal("PacmanQuery() error = nil, want error")
 	}
 }

@@ -52,7 +52,7 @@ func (s *Service) CheckList(ctx context.Context) (CheckResult, error) {
 	// 输出顺序确定——理由同 show.go（LLM 噪音 / 客户端缓存 / 测试稳定）。
 	slices.Sort(names)
 
-	statuses, err := s.obs.PacmanQuery(ctx, names)
+	statuses, err := s.obs.QueryPackages(ctx, names)
 	if err != nil {
 		return CheckResult{}, err
 	}

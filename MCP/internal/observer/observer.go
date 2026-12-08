@@ -13,9 +13,19 @@ type Execer interface {
 }
 
 // Observer 持有一个 Execer，所有查询经由它执行命令。
-type Observer struct{ exec Execer }
+type Observer struct {
+	exec          Execer
+	osReleasePath string // 生产固定 /etc/os-release；测试与容器场景可注入
+}
 
-// New 返回使用 ex 执行命令的 Observer。
+// New 返回使用 ex 执行命令的 Observer；发行版身份读 /etc/os-release。
 func New(ex Execer) *Observer {
-	return &Observer{exec: ex}
+	return &Observer{exec: ex, osReleasePath: defaultOSReleasePath}
+}
+
+// NewWithOSRelease 返回使用 path 作为发行版身份的 Observer。
+// 生产装配用 New；测试与容器回归用这个，让“宿主发行版”与
+// “被测发行版”分离——Ubuntu runner 不能代表 archlinux 容器。
+func NewWithOSRelease(ex Execer, path string) *Observer {
+	return &Observer{exec: ex, osReleasePath: path}
 }
