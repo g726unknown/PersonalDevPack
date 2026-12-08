@@ -29,6 +29,16 @@ func backendProbeStub(available map[string]bool) *stubExec {
 				return nil, nil, fmt.Errorf("exec apt: %w", exec.ErrNotFound)
 			}
 			return []byte("apt 2.7.14 (amd64)\n"), nil, nil
+		case "dnf":
+			if !available["dnf"] {
+				return nil, nil, fmt.Errorf("exec dnf: %w", exec.ErrNotFound)
+			}
+			return []byte("dnf 4.19.0\n"), nil, nil
+		case "dnf5":
+			if !available["dnf5"] {
+				return nil, nil, fmt.Errorf("exec dnf5: %w", exec.ErrNotFound)
+			}
+			return []byte("dnf5 version 5.2.12.0\n"), nil, nil
 		}
 		return nil, nil, fmt.Errorf("unexpected command %q", name)
 	}}
@@ -55,12 +65,15 @@ func TestDetectManagerOSReleaseMapping(t *testing.T) {
 		wantID    string
 		wantProbe string
 	}{
-		{"arch", "ID=arch\n", map[string]bool{"pacman": true, "apt": true}, "pacman", "pacman --version"},
-		{"manjaro-id-like", "ID=manjaro\nID_LIKE=arch\n", map[string]bool{"pacman": true, "apt": true}, "pacman", "pacman --version"},
-		{"debian", "ID=debian\n", map[string]bool{"pacman": true, "apt": true}, "apt", "apt --version"},
-		{"ubuntu", "ID=ubuntu\n", map[string]bool{"pacman": true, "apt": true}, "apt", "apt --version"},
-		{"mint-id-like", "ID=linuxmint\nID_LIKE=ubuntu\n", map[string]bool{"pacman": true, "apt": true}, "apt", "apt --version"},
-		{"fedora-unregistered", "ID=fedora\n", map[string]bool{}, "", ""},
+		{"arch", "ID=arch\n", map[string]bool{"pacman": true, "apt": true, "dnf": true}, "pacman", "pacman --version"},
+		{"manjaro-id-like", "ID=manjaro\nID_LIKE=arch\n", map[string]bool{"pacman": true, "apt": true, "dnf": true}, "pacman", "pacman --version"},
+		{"debian", "ID=debian\n", map[string]bool{"pacman": true, "apt": true, "dnf": true}, "apt", "apt --version"},
+		{"ubuntu", "ID=ubuntu\n", map[string]bool{"pacman": true, "apt": true, "dnf": true}, "apt", "apt --version"},
+		{"mint-id-like", "ID=linuxmint\nID_LIKE=ubuntu\n", map[string]bool{"pacman": true, "apt": true, "dnf": true}, "apt", "apt --version"},
+		{"fedora", "ID=fedora\n", map[string]bool{"pacman": true, "apt": true, "dnf": true}, "dnf", "dnf --version"},
+		{"rhel", "ID=rhel\n", map[string]bool{"pacman": true, "apt": true, "dnf": true}, "dnf", "dnf --version"},
+		{"rocky-id-like", "ID=rocky\nID_LIKE=rhel\n", map[string]bool{"pacman": true, "apt": true, "dnf": true}, "dnf", "dnf --version"},
+		{"slackware-unregistered", "ID=slackware\n", map[string]bool{}, "", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -73,9 +86,16 @@ func TestDetectManagerOSReleaseMapping(t *testing.T) {
 				if sel.Manager != nil || sel.Available {
 					t.Errorf("Selection = %+v, want 无后端", sel)
 				}
-				// 无映射时按注册序探测：pacman → apt，两个都要问过。
-				if len(stub.calls) != 2 || stub.calls[0] != "pacman --version" || stub.calls[1] != "apt --version" {
-					t.Errorf("probe calls = %v, want [pacman --version apt --version]（注册序回退）", stub.calls)
+				// 无映射时按注册序探测：pacman → apt → dnf（dnf 缺再试 dnf5）。
+				want := []string{"pacman --version", "apt --version", "dnf --version", "dnf5 --version"}
+				if len(stub.calls) != len(want) {
+					t.Fatalf("probe calls = %v, want %v（注册序回退）", stub.calls, want)
+				}
+				for i := range want {
+					if stub.calls[i] != want[i] {
+						t.Errorf("probe calls = %v, want %v", stub.calls, want)
+						break
+					}
 				}
 				return
 			}
@@ -127,15 +147,21 @@ func TestDetectManagerFallbackProbe(t *testing.T) {
 	}{
 		{
 			name:      "pacman-first",
-			available: map[string]bool{"pacman": true, "apt": true},
+			available: map[string]bool{"pacman": true, "apt": true, "dnf": true},
 			wantID:    "pacman",
 			wantCalls: []string{"pacman --version"},
 		},
 		{
 			name:      "apt-after-pacman-missing",
-			available: map[string]bool{"apt": true},
+			available: map[string]bool{"apt": true, "dnf": true},
 			wantID:    "apt",
 			wantCalls: []string{"pacman --version", "apt --version"},
+		},
+		{
+			name:      "dnf-after-pacman-apt-missing",
+			available: map[string]bool{"dnf": true},
+			wantID:    "dnf",
+			wantCalls: []string{"pacman --version", "apt --version", "dnf --version"},
 		},
 	}
 	for _, tc := range cases {
@@ -166,12 +192,16 @@ func TestDetectManagerFallbackProbe(t *testing.T) {
 
 // 全不可用 → 零值 Selection（没有受支持后端）。
 func TestDetectManagerNoBackend(t *testing.T) {
-	sel, err := detectManager(context.Background(), backendProbeStub(map[string]bool{}), []byte("ID=slackware\n"))
+	stub := backendProbeStub(map[string]bool{})
+	sel, err := detectManager(context.Background(), stub, []byte("ID=slackware\n"))
 	if err != nil {
 		t.Fatalf("detectManager() error = %v", err)
 	}
 	if sel.Manager != nil || sel.Available || sel.Version != "" || sel.Warning != "" {
 		t.Errorf("Selection = %+v, want 零值", sel)
+	}
+	if len(stub.calls) != 4 {
+		t.Errorf("probe calls = %v, want 注册序探测全部四个命令（含 dnf5 回退）", stub.calls)
 	}
 }
 

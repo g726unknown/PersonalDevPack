@@ -114,7 +114,7 @@ func (a *api) listShow(ctx context.Context, _ *mcp.CallToolRequest, _ listShowIn
 type listAddIn struct {
 	Name         string `json:"name"             jsonschema:"pacman package name, e.g. neovim"`
 	Type         string `json:"type"             jsonschema:"classification: devtool | runtime | service | other"`
-	Source       string `json:"source,omitempty" jsonschema:"optional override: pacman | apt | aur | manual | unknown; leave empty for auto-detection"`
+	Source       string `json:"source,omitempty" jsonschema:"optional override: pacman | apt | dnf | aur | manual | unknown; leave empty for auto-detection"`
 	BaseRevision int    `json:"base_revision"    jsonschema:"the revision you last read (pdp_list_show); stale values are rejected"`
 }
 

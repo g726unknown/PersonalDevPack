@@ -257,6 +257,41 @@ func TestCheckListCrossManager(t *testing.T) {
 	}
 }
 
+// 卡 #21：跨管理器——记录 pacman、实际 dnf。
+func TestCheckListCrossManagerDNF(t *testing.T) {
+	stub := &stubExec{run: func(name string, args []string) ([]byte, []byte, error) {
+		switch name {
+		case "dnf":
+			if len(args) == 1 && args[0] == "--version" {
+				return []byte("dnf 4.19.0\n"), nil, nil
+			}
+		case "rpm":
+			return []byte("neovim\t0.11.2-1.fc41\n"), nil, nil
+		}
+		return nil, nil, fmt.Errorf("unexpected %s %v", name, args)
+	}}
+	svc, rec := newTestServiceWithOSRelease(t, stub, "ID=fedora\nPRETTY_NAME=\"Fedora\"\n")
+	seedEntry(t, rec, "neovim", "0.11.2-1.fc41", SourcePacman)
+
+	res, err := svc.CheckList(context.Background())
+	if err != nil {
+		t.Fatalf("CheckList() error = %v", err)
+	}
+	if len(res.Entries) != 1 {
+		t.Fatalf("len(Entries) = %d, want 1", len(res.Entries))
+	}
+	e := res.Entries[0]
+	if e.RecordedSource != SourcePacman {
+		t.Errorf("RecordedSource = %q, want %q", e.RecordedSource, SourcePacman)
+	}
+	if e.ActualSource != SourceDNF {
+		t.Errorf("ActualSource = %q, want %q", e.ActualSource, SourceDNF)
+	}
+	if !e.Installed {
+		t.Error("Installed = false, want true")
+	}
+}
+
 func TestCheckListProbeErrorPassesThrough(t *testing.T) {
 	stub := &stubExec{run: func(name string, _ []string) ([]byte, []byte, error) {
 		return nil, []byte("error: database 'sync' is inconsistent\n"), errors.New("exit status 1")

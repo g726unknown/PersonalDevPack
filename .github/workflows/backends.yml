@@ -49,3 +49,9 @@ jobs:
           PDP_REAL_PKG: pacman
           PDP_REAL_IMAGE: archlinux:base
         run: go test ./internal/observer -run TestReal -count=1 -v
+
+      - name: real dnf (fedora container)
+        env:
+          PDP_REAL_PKG: dnf
+          PDP_REAL_IMAGE: fedora:latest
+        run: go test ./internal/observer -run TestReal -count=1 -v

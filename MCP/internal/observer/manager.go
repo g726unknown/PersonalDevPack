@@ -34,9 +34,9 @@ type Selection struct {
 }
 
 // managerFactories 是注册表，顺序即回退探测顺序。
-// 阶段五：pacman / apt；dnf 在 #21 加入，仍按此顺序探测。
+// 阶段五：pacman → apt → dnf；未注册的发行版按此顺序探测。
 func managerFactories() []func(Execer) Manager {
-	return []func(Execer) Manager{newPacman, newApt}
+	return []func(Execer) Manager{newPacman, newApt, newDNF}
 }
 
 // detectManager 按 os-release 的 ID / ID_LIKE 选择后端：

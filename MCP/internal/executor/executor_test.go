@@ -416,6 +416,7 @@ func TestDeriveSource(t *testing.T) {
 		want string
 	}{
 		{"apt-installed", observer.PkgStatus{Installed: true, Manager: SourceAPT}, SourceAPT},
+		{"dnf-installed", observer.PkgStatus{Installed: true, Manager: SourceDNF}, SourceDNF},
 		{"pacman-foreign", observer.PkgStatus{Installed: true, Manager: SourcePacman, Foreign: true}, SourceAUR},
 		{"pacman-repo", observer.PkgStatus{Installed: true, Manager: SourcePacman}, SourcePacman},
 		{"not-installed", observer.PkgStatus{Installed: false, Manager: SourceAPT}, SourceUnknown},

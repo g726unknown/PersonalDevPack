@@ -58,6 +58,45 @@ func TestRealApt(t *testing.T) {
 	}
 }
 
+// TestRealDnf 在 fedora 容器里回归 dnf / dnf5：
+// 宿主是 Ubuntu runner，发行版身份必须显式传 os-release 字节。
+func TestRealDnf(t *testing.T) {
+	if os.Getenv("PDP_REAL_PKG") != "dnf" {
+		t.Skip("set PDP_REAL_PKG=dnf with PDP_REAL_IMAGE to run")
+	}
+	image := os.Getenv("PDP_REAL_IMAGE")
+	if image == "" {
+		t.Fatal("PDP_REAL_IMAGE is required (e.g. fedora:latest)")
+	}
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Fatalf("docker is required for the dnf container regression: %v", err)
+	}
+
+	cex := containerExecer{t: t, image: image}
+	sel, err := detectManager(context.Background(), cex, []byte("ID=fedora\n"))
+	if err != nil {
+		t.Fatalf("detectManager() error = %v", err)
+	}
+	if sel.Manager == nil || sel.Manager.ID() != "dnf" || !sel.Available {
+		t.Fatalf("Selection = %+v, want dnf available in container", sel)
+	}
+
+	statuses, err := sel.Manager.Query(context.Background(),
+		[]string{"bash", "pdp-real-package-does-not-exist"})
+	if err != nil {
+		t.Fatalf("dnf Query() error = %v", err)
+	}
+	if len(statuses) != 2 {
+		t.Fatalf("len(statuses) = %d, want 2", len(statuses))
+	}
+	if s := statuses[0]; s.Name != "bash" || !s.Installed || s.Version == "" {
+		t.Errorf("bash = %+v, want installed with version", s)
+	}
+	if s := statuses[1]; s.Name != "pdp-real-package-does-not-exist" || s.Installed || s.Version != "" {
+		t.Errorf("missing = %+v, want not installed", s)
+	}
+}
+
 // TestRealPacman 在 archlinux 容器里回归 pacman：
 // 宿主是 Ubuntu runner，发行版身份必须显式传 os-release 字节，
 // 不能让宿主的 /etc/os-release 决定容器里用什么后端。

@@ -226,6 +226,10 @@ func TestSystemInfoNoManager(t *testing.T) {
 			return nil, nil, fmt.Errorf("exec pacman: %w", exec.ErrNotFound)
 		case "apt":
 			return nil, nil, fmt.Errorf("exec apt: %w", exec.ErrNotFound)
+		case "dnf":
+			return nil, nil, fmt.Errorf("exec dnf: %w", exec.ErrNotFound)
+		case "dnf5":
+			return nil, nil, fmt.Errorf("exec dnf5: %w", exec.ErrNotFound)
 		}
 		return nil, nil, fmt.Errorf("unexpected %s %v", name, args)
 	}}
