@@ -91,17 +91,20 @@ func (s *Service) BackupManifest(ctx context.Context) (*snapper.Manifest, error)
 	return s.snap.Current(ctx)
 }
 
-// expandScopePath 把存档路径展开为绝对路径。scope 落档时已校验
-// （绝对或 ~ 开头）；手改文件可能破坏该约定——展开不了的条目
-// 由调用方记 warning 跳过，报告而不猜测。
+// expandScopePath 把存档路径展开为绝对路径，并统一 Clean。
+// scope 落档时已校验（绝对或 ~ 开头），且校验用 Clean 判断；但存档
+// 保存的是原始串——手改文件或旧存档可能带尾斜杠、..、//。展开层是
+// 墙与洞相遇前唯一的公共边界：不在这里净化，两边形态不同，
+// walker 的字符串匹配会让洞静默失效。
+// 展开不了的条目由调用方记 warning 跳过，报告而不猜测。
 func (s *Service) expandScopePath(path string) (string, error) {
 	switch {
 	case path == "~":
 		return s.home, nil
 	case strings.HasPrefix(path, "~/"):
-		return filepath.Join(s.home, path[2:]), nil
+		return filepath.Join(s.home, path[2:]), nil // Join 自带 Clean
 	case filepath.IsAbs(path):
-		return path, nil
+		return filepath.Clean(path), nil
 	}
 	return "", fmt.Errorf("scope path %q is neither absolute nor ~-prefixed (hand-edited list?)", path)
 }

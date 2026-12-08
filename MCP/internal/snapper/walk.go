@@ -43,12 +43,14 @@ func newWalker(e *Engine, tmpRoot string, dryRun bool, excludes []string) *walke
 	}
 }
 
-// excluded 报告 p 是否严格落在任一洞之下。
+// excluded 报告 p 是否落在任一洞上：洞本身（p == e）或严格在其下。
+// 只判“洞之下”会让文件级洞整体失效——p == e 时前缀匹配为 false，
+// 文件被墙的遍历照常收进来（目录洞靠子项带 e/ 前缀幸免，测试一直绿）。
 // 洞优先于墙：路径既被某墙点名又落在另一堵墙的洞里时，不复制——
 // 重叠 scope 的歧义不属于执行层，报告而不猜测，交回对话层。
 func (w *walker) excluded(p string) bool {
 	for _, e := range w.exclude {
-		if strings.HasPrefix(p, e+string(filepath.Separator)) {
+		if p == e || strings.HasPrefix(p, e+string(filepath.Separator)) {
 			return true
 		}
 	}

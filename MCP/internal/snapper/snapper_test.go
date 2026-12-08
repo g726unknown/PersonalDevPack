@@ -165,6 +165,48 @@ func TestSyncExcludeHole(t *testing.T) {
 	}
 }
 
+// 3b. 文件级 exclude 洞：洞指向墙内单个文件时，文件本身（p == e，
+// 而非 p 落在 e/ 之下）也必须剔除——dry_run 与真跑同一语义。
+// 回归：excluded() 曾只判严格前缀，文件洞整体失效（目录洞照旧）。
+func TestSyncExcludeFile(t *testing.T) {
+	e, home, root := newTestEngine(t)
+	wall := filepath.Join(home, "app")
+	keep := writeFile(t, wall, "keep.conf", "k")
+	secret := writeFile(t, wall, "service.json", `{"password":"x"}`)
+
+	plan := []PkgPlan{{
+		Name:     "app",
+		Includes: []Include{{Path: wall, Explicit: true}},
+		Excludes: []string{secret},
+	}}
+
+	// dry_run：预告里也不能有洞。
+	dry, err := e.Sync(context.Background(), plan, 7, syncT0, true)
+	if err != nil {
+		t.Fatalf("dry-run Sync() error = %v", err)
+	}
+	if dry.FilesTotal != 1 {
+		t.Errorf("dry-run FilesTotal = %d, want 1（文件洞必须排除）", dry.FilesTotal)
+	}
+
+	res := syncOK(t, e, plan, syncT1)
+	if res.FilesTotal != 1 {
+		t.Errorf("FilesTotal = %d, want 1（文件洞必须排除）", res.FilesTotal)
+	}
+	if _, err := os.Lstat(filepath.Join(root, res.SnapshotID, mirror(secret))); !os.IsNotExist(err) {
+		t.Errorf("文件洞被复制进快照: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, res.SnapshotID, mirror(keep))); err != nil {
+		t.Errorf("同级正常文件缺失: %v", err)
+	}
+	m := readManifest(t, root, res.SnapshotID)
+	for _, f := range m.Files {
+		if f.Path == secret {
+			t.Error("文件洞进了 manifest")
+		}
+	}
+}
+
 // 4. symlink 复制为同目标链接（读回验证）；断链复制且标 broken。
 func TestSyncSymlinks(t *testing.T) {
 	e, home, root := newTestEngine(t)

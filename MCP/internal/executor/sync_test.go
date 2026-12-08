@@ -111,6 +111,66 @@ func TestBackupSyncPlanParsing(t *testing.T) {
 	}
 }
 
+// 1b. 绝对路径的脏形态（尾斜杠、..、//）在展开层被 Clean：
+// 墙与文件洞的存档原文即使形态不同，执行仍按规范化路径匹配。
+// 回归：~ 路径经 Join 净化，绝对路径曾原样返回——尾斜杠让
+// 文件洞静默漏放（2026-12-08，与 TestSyncExcludeFile 同族的下游）。
+func TestBackupSyncCleansAbsolutePaths(t *testing.T) {
+	svc, rec, home, root := newSyncService(t)
+	dir := filepath.Join(home, "app")
+	keep := filepath.Join(dir, "keep.conf")
+	secrets := []string{
+		filepath.Join(dir, "service.json"),
+		filepath.Join(dir, "goland.key"),
+		filepath.Join(dir, "pw.conf"),
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	for _, p := range append([]string{keep}, secrets...) {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+
+	// 存档故意保留原始脏串（SetScope 只在校验时 Clean，落盘不重写）：
+	// 墙带尾斜杠，三个洞分别是尾斜杠、..、//。
+	syncSeedScope(t, rec, "app", recorder.Scope{
+		Include: true,
+		Paths: []recorder.ScopePath{
+			{Path: dir + string(filepath.Separator), Action: recorder.ActionInclude, Reason: "wall"},
+			{Path: dir + "/service.json/", Action: recorder.ActionExclude, Reason: "hole"},
+			{Path: dir + "/sub/../goland.key", Action: recorder.ActionExclude, Reason: "hole"},
+			{Path: dir + "//pw.conf", Action: recorder.ActionExclude, Reason: "hole"},
+		},
+	})
+
+	res, err := svc.BackupSync(t.Context(), SyncInput{})
+	if err != nil {
+		t.Fatalf("BackupSync() error = %v", err)
+	}
+	if res.Snapshot.FilesTotal != 1 {
+		t.Fatalf("FilesTotal = %d, want 1（三个文件洞都必须生效）", res.Snapshot.FilesTotal)
+	}
+	m, err := svc.snap.Current(t.Context())
+	if err != nil {
+		t.Fatalf("Current() error = %v", err)
+	}
+	for _, f := range m.Files {
+		if f.Path != filepath.Clean(f.Path) {
+			t.Errorf("manifest 路径未净化: %q", f.Path)
+		}
+		if f.Path != keep {
+			t.Errorf("manifest 含意外文件: %q", f.Path)
+		}
+	}
+	for _, secret := range secrets {
+		if _, err := os.Lstat(filepath.Join(root, res.Snapshot.SnapshotID, snapperMirror(secret))); !os.IsNotExist(err) {
+			t.Errorf("洞文件被复制进快照: %s", secret)
+		}
+	}
+}
+
 // snapperMirror 只为测试免 import 断言路径布局；mirror 是 snapper 的
 // 包内函数，等价展开：绝对路径去掉开头的分隔符。
 func snapperMirror(abs string) string {
