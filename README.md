@@ -1,8 +1,12 @@
 # Personal DevPack（PDP）
 
+**简体中文** | [English](README.en.md)
+
 PDP 是一个本地的 **MCP server**，让现有 agent 帮你维护 Linux 开发环境：记录想保留的软件、确认哪些配置值得备份、创建配置快照，并在迁移或文件丢失时提供恢复所需的清单与校验信息。
 
 它通过 stdio 接入 opencode、Claude CLI 等 MCP 客户端，在运行时检测本机的原生包管理器：**pacman**（Arch 系）、**apt**（Debian/Ubuntu 系）、**dnf**（Fedora/RHEL 系）。所有数据都保存在本地的可读 JSON 和普通目录中，不需要数据库或远端服务。
+
+建议直接将项目链接或这份 README 发给 LLM 协助安装。
 
 ## 两个例子
 
@@ -137,7 +141,7 @@ PDP_HOME/backups/<快照 ID>/home/alice/.config/ghostty/config.ghostty
 
 ## 构建与接入
 
-建议直接将项目链接或这份Readme文档发给LLM协助安装。
+建议直接将项目链接或这份 README 发给 LLM 协助安装。
 
 需要 Go 1.27 或兼容版本。在仓库根目录执行：
 
