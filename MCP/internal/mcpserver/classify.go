@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/g726unknown/pdp/internal/executor"
+	"github.com/g726unknown/pdp/internal/observer"
 	"github.com/g726unknown/pdp/internal/recorder"
 )
 
@@ -16,7 +17,7 @@ import (
 // 穿上信封词汇。
 func mapErr(err error) (envelope, bool) {
 	switch {
-	case errors.Is(err, executor.ErrInvalidInput):
+	case errors.Is(err, executor.ErrInvalidInput), errors.Is(err, observer.ErrInvalidPackageName):
 		return envelope{Status: StatusRejected, Summary: err.Error()}, true
 	case errors.Is(err, recorder.ErrConflict):
 		return envelope{Status: StatusConflict,

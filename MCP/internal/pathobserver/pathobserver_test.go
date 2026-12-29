@@ -397,3 +397,20 @@ func TestProbeRelativePathRejected(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizedProbe(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".netrc", "placeholder")
+	if !probeOne(t, home, Input{Path: home + "//.netrc"}).SensitiveFloor {
+		t.Error("repeated separator lost sensitive marker")
+	}
+	if err := os.Symlink(".", filepath.Join(home, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if f := probeOne(t, home, Input{Path: home + "/alias/"}); f.Kind != KindSymlink || f.EntriesTotal != 0 {
+		t.Fatalf("followed link: %+v", f)
+	}
+	if f := probeOne(t, "", Input{Path: "~/app"}); f.Error == "" {
+		t.Fatal("missing HOME was accepted")
+	}
+}

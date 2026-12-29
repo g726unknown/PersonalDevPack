@@ -1,5 +1,5 @@
 // Package recorder 负责软件清单文件（PDP_HOME/list.json）的读写，
-// 是 PDP 中唯一写盘的层。Load 是读路径，Update 是唯一写入口。
+// Load 是读路径，Update 是唯一写入口。
 package recorder
 
 import (
@@ -64,6 +64,9 @@ func Open(dir string) *Recorder {
 	return &Recorder{dir: dir}
 }
 
+// Dir 用于校验备份范围与状态目录是否重叠。
+func (r *Recorder) Dir() string { return r.dir }
+
 // Load 从 dir/list.json 读出清单。
 //
 //   - 文件不存在：返回空清单（Version=CurrentVersion、Revision=0、
@@ -108,6 +111,11 @@ func (r *Recorder) Load(ctx context.Context) (*List, error) {
 	}
 	if l.Packages == nil {
 		l.Packages = map[string]*Package{}
+	}
+	for name, pkg := range l.Packages {
+		if pkg == nil {
+			return nil, fmt.Errorf("parse %s: null package %q", path, name)
+		}
 	}
 	return &l, nil
 }

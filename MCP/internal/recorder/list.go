@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/g726unknown/pdp/internal/configpath"
 )
 
 // Action 是对清单条目一次操作的动作分类，
@@ -208,12 +210,30 @@ func (l *List) SetScope(name string, sc Scope, now time.Time) (Action, error) {
 		return "", fmt.Errorf("%w: set scope %s: entry is soft-removed; restore it before setting scope", ErrInvalidScope, name)
 	}
 
+	if err := sc.Validate(name); err != nil {
+		return "", err
+	}
+
+	// 写入（校验全过才到达这里）。防御性拷贝 Paths：存档不与调用方的
+	// 切片共享底层数组，调用方事后改自己的切片动不了已存档的判断。
+	// DecidedAt 写在存档副本上——调用方的 sc 保持干净，也不受影响。
+	stored := sc
+	if len(sc.Paths) > 0 {
+		stored.Paths = append([]ScopePath(nil), sc.Paths...)
+	}
+	stored.DecidedAt = now
+	p.Config = &stored
+	return ActionSet, nil
+}
+
+// Validate 供存档与执行前复核共用，不改动手工编辑的原始数据。
+func (sc Scope) Validate(name string) error {
 	if !sc.Include {
-		if sc.Reason == "" {
-			return "", fmt.Errorf("%w: set scope %s: include=false requires a reason (\"not backing up\" is a decision too)", ErrInvalidScope, name)
+		if strings.TrimSpace(sc.Reason) == "" {
+			return fmt.Errorf("%w: set scope %s: include=false requires a reason (\"not backing up\" is a decision too)", ErrInvalidScope, name)
 		}
 		if len(sc.Paths) > 0 {
-			return "", fmt.Errorf("%w: set scope %s: include=false takes no paths (nothing to back up)", ErrInvalidScope, name)
+			return fmt.Errorf("%w: set scope %s: include=false takes no paths (nothing to back up)", ErrInvalidScope, name)
 		}
 	} else {
 		hasInclude := false
@@ -224,7 +244,7 @@ func (l *List) SetScope(name string, sc Scope, now time.Time) (Action, error) {
 			}
 		}
 		if !hasInclude {
-			return "", fmt.Errorf("%w: set scope %s: include=true requires at least one include path (empty backup set)", ErrInvalidScope, name)
+			return fmt.Errorf("%w: set scope %s: include=true requires at least one include path (empty backup set)", ErrInvalidScope, name)
 		}
 	}
 
@@ -234,21 +254,24 @@ func (l *List) SetScope(name string, sc Scope, now time.Time) (Action, error) {
 	excludes := make([]string, 0, len(sc.Paths))
 	for _, sp := range sc.Paths {
 		if sp.Path == "" {
-			return "", fmt.Errorf("%w: set scope %s: empty path", ErrInvalidScope, name)
+			return fmt.Errorf("%w: set scope %s: empty path", ErrInvalidScope, name)
 		}
-		if !filepath.IsAbs(sp.Path) && !strings.HasPrefix(sp.Path, "~") {
-			return "", fmt.Errorf("%w: set scope %s: path %q must be absolute or start with ~", ErrInvalidScope, name, sp.Path)
+		if !configpath.Valid(sp.Path) {
+			return fmt.Errorf("%w: set scope %s: path %q must be absolute or start with ~/", ErrInvalidScope, name, sp.Path)
 		}
 		if sp.Action != ActionInclude && sp.Action != ActionExclude {
-			return "", fmt.Errorf("%w: set scope %s: path %q has invalid action %q (want %q or %q)",
+			return fmt.Errorf("%w: set scope %s: path %q has invalid action %q (want %q or %q)",
 				ErrInvalidScope, name, sp.Path, sp.Action, ActionInclude, ActionExclude)
 		}
-		if sp.Reason == "" {
-			return "", fmt.Errorf("%w: set scope %s: path %q requires a reason", ErrInvalidScope, name, sp.Path)
+		if strings.TrimSpace(sp.Reason) == "" {
+			return fmt.Errorf("%w: set scope %s: path %q requires a reason", ErrInvalidScope, name, sp.Path)
 		}
 		c := filepath.Clean(sp.Path)
+		if sp.Action == ActionInclude && (c == "/" || c == "~") {
+			return fmt.Errorf("%w: cannot back up the entire home or filesystem", ErrInvalidScope)
+		}
 		if cleaned[c] {
-			return "", fmt.Errorf("%w: set scope %s: duplicate path %q", ErrInvalidScope, name, sp.Path)
+			return fmt.Errorf("%w: set scope %s: duplicate path %q", ErrInvalidScope, name, sp.Path)
 		}
 		cleaned[c] = true
 		if sp.Action == ActionInclude {
@@ -270,18 +293,9 @@ func (l *List) SetScope(name string, sc Scope, now time.Time) (Action, error) {
 			}
 		}
 		if !inWall {
-			return "", fmt.Errorf("%w: set scope %s: exclude %q is not inside any include path", ErrInvalidScope, name, e)
+			return fmt.Errorf("%w: set scope %s: exclude %q is not inside any include path", ErrInvalidScope, name, e)
 		}
 	}
 
-	// 写入（校验全过才到达这里）。防御性拷贝 Paths：存档不与调用方的
-	// 切片共享底层数组，调用方事后改自己的切片动不了已存档的判断。
-	// DecidedAt 写在存档副本上——调用方的 sc 保持干净，也不受影响。
-	stored := sc
-	if len(sc.Paths) > 0 {
-		stored.Paths = append([]ScopePath(nil), sc.Paths...)
-	}
-	stored.DecidedAt = now
-	p.Config = &stored
-	return ActionSet, nil
+	return nil
 }

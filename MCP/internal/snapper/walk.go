@@ -1,6 +1,7 @@
 package snapper
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,7 +10,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/g726unknown/pdp/internal/pathobserver"
 )
@@ -17,6 +20,8 @@ import (
 // walker 是一次 Sync 的遍历与复制状态。
 // 所有写入以 dryRun 为开关：dryRun 只读（遍历 + 哈希），零目录零文件。
 type walker struct {
+	ctx     context.Context
+	dirs    map[string]fs.FileMode
 	e       *Engine
 	tmpRoot string // dryRun 时为空
 	dryRun  bool
@@ -29,8 +34,10 @@ type walker struct {
 	warnings      []string
 }
 
-func newWalker(e *Engine, tmpRoot string, dryRun bool, excludes []string) *walker {
+func newWalker(ctx context.Context, e *Engine, tmpRoot string, dryRun bool, excludes []string) *walker {
 	return &walker{
+		ctx:           ctx,
+		dirs:          make(map[string]fs.FileMode),
 		e:             e,
 		tmpRoot:       tmpRoot,
 		dryRun:        dryRun,
@@ -67,8 +74,9 @@ func (w *walker) walkInclude(inc Include) {
 	fi, err := os.Lstat(inc.Path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			// 源不存在：存档与现实的偏差如实报告，不算失败。
+			// 显式源消失不能当作目录内部的正常删除。
 			w.warnings = append(w.warnings, fmt.Sprintf("source missing: %s", inc.Path))
+			w.skipped = append(w.skipped, fmt.Sprintf("source missing: %s", inc.Path))
 			return
 		}
 		w.skipped = append(w.skipped, fmt.Sprintf("%s: %v", inc.Path, err))
@@ -82,7 +90,7 @@ func (w *walker) walkInclude(inc Include) {
 	case fi.Mode().IsRegular():
 		w.copyFile(inc.Path, true)
 	default:
-		w.warnings = append(w.warnings, fmt.Sprintf("non-regular file skipped: %s", inc.Path))
+		w.skipped = append(w.skipped, fmt.Sprintf("non-regular file skipped: %s", inc.Path))
 	}
 }
 
@@ -90,14 +98,14 @@ func (w *walker) walkInclude(inc Include) {
 // 洞上的目录整棵跳过（fs.SkipDir）。
 func (w *walker) walkDir(inc Include) {
 	root := inc.Path
-	// fn 永不返回错误（失败就地记账），WalkDir 只在根出错时返回 err。
+	// 逐项记录失败，取消时停止遍历，上层在提交前检查 ctx。
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if w.ctx.Err() != nil {
+			return fs.SkipAll
+		}
 		if err != nil {
 			w.skipped = append(w.skipped, fmt.Sprintf("%s: %v", p, err))
 			return nil
-		}
-		if p == root {
-			return nil // 墙根本身不记 manifest；镜像目录随文件写入 MkdirAll 建立
 		}
 		if w.excluded(p) {
 			if d.IsDir() {
@@ -107,6 +115,18 @@ func (w *walker) walkDir(inc Include) {
 		}
 		switch {
 		case d.IsDir():
+			info, err := d.Info()
+			if err != nil {
+				w.skipped = append(w.skipped, fmt.Sprintf("%s: %v", p, err))
+				return fs.SkipDir
+			}
+			w.dirs[p] = info.Mode().Perm()
+			if !w.dryRun {
+				if err := os.MkdirAll(filepath.Join(w.tmpRoot, mirror(p)), 0700); err != nil {
+					w.skipped = append(w.skipped, fmt.Sprintf("%s: %v", p, err))
+					return fs.SkipDir
+				}
+			}
 			return nil
 		case d.Type()&fs.ModeSymlink != 0:
 			w.copySymlink(p, false)
@@ -131,12 +151,17 @@ func (w *walker) copyFile(src string, explicit bool) {
 		w.skipped = append(w.skipped, fmt.Sprintf("%s: %v", src, err))
 		return
 	}
-	in, err := os.Open(src) // 本包允许 Open 用户文件的唯一正当理由：复制
+	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		w.skipped = append(w.skipped, fmt.Sprintf("%s: %v", src, err))
 		return
 	}
 	defer in.Close()
+	opened, err := in.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(fi, opened) {
+		w.skipped = append(w.skipped, src+": source changed before copying")
+		return
+	}
 
 	h := sha256.New()
 	if w.dryRun {
@@ -146,11 +171,11 @@ func (w *walker) copyFile(src string, explicit bool) {
 		}
 	} else {
 		dst := filepath.Join(w.tmpRoot, mirror(src))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 			w.skipped = append(w.skipped, fmt.Sprintf("%s: %v", src, err))
 			return
 		}
-		out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, fi.Mode().Perm())
+		out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 		if err != nil {
 			w.skipped = append(w.skipped, fmt.Sprintf("%s: %v", src, err))
 			return
@@ -158,7 +183,12 @@ func (w *walker) copyFile(src string, explicit bool) {
 		if _, err := io.Copy(out, io.TeeReader(in, h)); err != nil {
 			out.Close()
 			w.skipped = append(w.skipped, fmt.Sprintf("%s: %v", src, err))
-			return // 半个文件留在 tmp 里——tmp 整体要么 rename 要么 RemoveAll
+			return // 跳过项会阻止本次提交，暂存目录统一清理。
+		}
+		if err := out.Chmod(fi.Mode().Perm()); err != nil {
+			out.Close()
+			w.skipped = append(w.skipped, fmt.Sprintf("%s: %v", src, err))
+			return
 		}
 		if err := out.Sync(); err != nil {
 			out.Close()
@@ -175,6 +205,11 @@ func (w *walker) copyFile(src string, explicit bool) {
 		}
 	}
 
+	after, err := in.Stat()
+	if err != nil || after.Size() != fi.Size() || !after.ModTime().Equal(fi.ModTime()) || after.Mode() != fi.Mode() {
+		w.skipped = append(w.skipped, src+": source changed during copy")
+		return
+	}
 	w.record(FileEntry{
 		Path:     src,
 		Size:     fi.Size(),
@@ -210,7 +245,7 @@ func (w *walker) copySymlink(src string, explicit bool) {
 	}
 	if !w.dryRun {
 		dst := filepath.Join(w.tmpRoot, mirror(src))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 			w.skipped = append(w.skipped, fmt.Sprintf("%s: %v", src, err))
 			return
 		}
@@ -239,4 +274,27 @@ func (w *walker) record(entry FileEntry, explicit bool) {
 	if entry.Floor && !explicit {
 		w.floorIncluded = append(w.floorIncluded, entry.Path)
 	}
+}
+
+// 先完成子项，再从深到浅恢复目录权限，避免只读父目录阻止后续写入。
+func (w *walker) finishDirectories() ([]DirectoryEntry, error) {
+	paths := make([]string, 0, len(w.dirs))
+	for path := range w.dirs {
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
+	dirs := make([]DirectoryEntry, len(paths))
+	for i := len(paths) - 1; i >= 0; i-- {
+		p := paths[i]
+		mode := w.dirs[p]
+		dest := filepath.Join(w.tmpRoot, mirror(p))
+		if err := os.Chmod(dest, mode); err != nil {
+			return nil, err
+		}
+		if err := syncDir(dest); err != nil {
+			return nil, err
+		}
+		dirs[i] = DirectoryEntry{Path: p, Mode: fmt.Sprintf("%04o", mode)}
+	}
+	return dirs, nil
 }

@@ -112,7 +112,7 @@ func (a *api) listShow(ctx context.Context, _ *mcp.CallToolRequest, _ listShowIn
 // ---- pdp_list_add ----
 
 type listAddIn struct {
-	Name         string `json:"name"             jsonschema:"pacman package name, e.g. neovim"`
+	Name         string `json:"name"             jsonschema:"native package name, e.g. neovim"`
 	Type         string `json:"type"             jsonschema:"classification: devtool | runtime | service | other"`
 	Source       string `json:"source,omitempty" jsonschema:"optional override: pacman | apt | dnf | aur | manual | unknown; leave empty for auto-detection"`
 	BaseRevision int    `json:"base_revision"    jsonschema:"the revision you last read (pdp_list_show); stale values are rejected"`
@@ -160,10 +160,14 @@ func (a *api) listAdd(ctx context.Context, _ *mcp.CallToolRequest, in listAddIn)
 			Type:       res.Package.Type,
 			RecordedAt: res.Package.RecordedAt,
 			CheckedAt:  res.Package.CheckedAt,
+			Config:     res.Package.Config,
 		},
 	}
 	if res.Warning != "" {
 		out.Warnings = []string{res.Warning}
+	}
+	if res.Action == recorder.ActionRestored && res.Package.Config != nil && res.Package.Config.Include {
+		out.Warnings = append(out.Warnings, "previous backup scope is active again; review it before syncing")
 	}
 	out.Status = StatusOK
 	out.Summary = fmt.Sprintf("%s %s (revision %d)", in.Name, res.Action, res.Revision)
@@ -173,7 +177,7 @@ func (a *api) listAdd(ctx context.Context, _ *mcp.CallToolRequest, in listAddIn)
 // ---- pdp_list_remove ----
 
 type listRemoveIn struct {
-	Name         string `json:"name"          jsonschema:"pacman package name to remove from the list"`
+	Name         string `json:"name"          jsonschema:"native package name to remove from the list"`
 	BaseRevision int    `json:"base_revision" jsonschema:"the revision you last read (pdp_list_show); stale values are rejected"`
 }
 
@@ -241,6 +245,9 @@ type listCheckOut struct {
 func (a *api) listCheck(ctx context.Context, _ *mcp.CallToolRequest, _ listCheckIn) (*mcp.CallToolResult, listCheckOut, error) {
 	res, err := a.svc.CheckList(ctx)
 	if err != nil {
+		if env, ok := mapErr(err); ok {
+			return nil, listCheckOut{envelope: env, Entries: []listCheckEntry{}}, nil
+		}
 		return nil, listCheckOut{}, err
 	}
 

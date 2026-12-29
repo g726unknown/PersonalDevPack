@@ -246,3 +246,32 @@ func TestQueryPackagesStampsManager(t *testing.T) {
 		Name: "bash", Installed: true, Version: "5.2.21-2ubuntu4", Manager: "apt",
 	}})
 }
+
+func TestInvalidNamesNeverRunCommands(t *testing.T) {
+	for _, name := range []string{"-a", "--version", "x\ny", "a b", "x\x00y", "/app", "pkg*", "pkg?", "pkg[0]"} {
+		stub := &stubExec{run: func(string, []string) ([]byte, []byte, error) { t.Fatal("unexpected command"); return nil, nil, nil }}
+		names := []string{"bash", name}
+		if _, err := New(stub).QueryPackages(t.Context(), names); !errors.Is(err, ErrInvalidPackageName) {
+			t.Fatalf("accepted %q: %v", name, err)
+		}
+		for _, factory := range managerFactories() {
+			if _, err := factory(stub).Query(t.Context(), names); !errors.Is(err, ErrInvalidPackageName) {
+				t.Fatalf("backend accepted %q: %v", name, err)
+			}
+		}
+	}
+}
+
+func TestLiteralPackageArguments(t *testing.T) {
+	for _, factory := range managerFactories() {
+		stub := &stubExec{run: func(cmd string, args []string) ([]byte, []byte, error) {
+			if args[0] != "-Qm" && !strings.HasSuffix(strings.Join(args, " "), "-- gcc-c++ libfoo.so") {
+				t.Errorf("%s: missing option terminator in %v", cmd, args)
+			}
+			return nil, nil, nil
+		}}
+		if _, err := factory(stub).Query(t.Context(), []string{"gcc-c++", "libfoo.so"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

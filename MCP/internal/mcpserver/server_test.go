@@ -117,7 +117,7 @@ func newSessionWithHome(t *testing.T, exec observer.Execer, home string) (*mcp.C
 	if err := os.WriteFile(release, []byte("ID=arch\nPRETTY_NAME=\"Arch Linux\"\n"), 0o644); err != nil {
 		t.Fatalf("write os-release: %v", err)
 	}
-	svc := executor.New(observer.NewWithOSRelease(exec, release), rec, pathobserver.New(home), snapper.New(t.TempDir(), home), home)
+	svc := executor.New(observer.NewWithOSRelease(exec, release), rec, pathobserver.New(home), snapper.New(filepath.Join(dir, "backups"), home), home)
 
 	srv := mcp.NewServer(&mcp.Implementation{Name: "pdp-test", Version: "0"}, nil)
 	Register(srv, svc, Config{StateDir: dir})
@@ -179,7 +179,7 @@ func TestListToolsOrder(t *testing.T) {
 	// tools/list）。字母序同样是确定性顺序——客户端缓存的依据
 	// 是“每次列出相同”，不是“按注册序”。
 	want := []string{
-		"pdp_backup_sync",
+		"pdp_backup_sync", "pdp_backup_verify",
 		"pdp_list_add", "pdp_list_check", "pdp_list_remove", "pdp_list_show",
 		"pdp_package_query", "pdp_path_inspect", "pdp_scope_set", "pdp_system_info",
 	}
@@ -199,7 +199,7 @@ func TestListToolsOrder(t *testing.T) {
 		byName[tool.Name] = tool
 	}
 	for _, name := range []string{
-		"pdp_system_info", "pdp_package_query", "pdp_path_inspect",
+		"pdp_system_info", "pdp_package_query", "pdp_path_inspect", "pdp_backup_verify",
 		"pdp_list_check", "pdp_list_show",
 	} {
 		if a := byName[name].Annotations; a == nil || !a.ReadOnlyHint {
@@ -220,8 +220,8 @@ func TestEnvelopeFlattenedOnAllTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools() error = %v", err)
 	}
-	if len(res.Tools) != 9 {
-		t.Fatalf("len(Tools) = %d, want 9", len(res.Tools))
+	if len(res.Tools) != 10 {
+		t.Fatalf("len(Tools) = %d, want 10", len(res.Tools))
 	}
 	for _, tool := range res.Tools {
 		if tool.Description == "" {

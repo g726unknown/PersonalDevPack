@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"slices"
 	"strings"
 )
 
@@ -78,15 +77,15 @@ func (p *pacmanBackend) Query(ctx context.Context, names []string) ([]PkgStatus,
 	if len(names) == 0 {
 		return nil, nil
 	}
-	if slices.Contains(names, "") {
-		return nil, errors.New("pacman query: empty package name in input")
+	if err := validateNames(names); err != nil {
+		return nil, err
 	}
 
 	// 去重，保留首次出现的顺序。
 	uniq := uniqueNames(names)
 
 	// pacman -Q：一条命令查所有名字。
-	qOut, qErrOut, err := p.exec.Run(ctx, "pacman", append([]string{"-Q"}, uniq...)...)
+	qOut, qErrOut, err := p.exec.Run(ctx, "pacman", append([]string{"-Q", "--"}, uniq...)...)
 	if err != nil && !partialNotFound(qErrOut) {
 		// 二进制不存在（exec.ErrNotFound）与其他真实故障都从这里上报：
 		// 它们的 stderr 都不是 "was not found" 的形状。

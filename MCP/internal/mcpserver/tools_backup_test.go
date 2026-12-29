@@ -223,3 +223,61 @@ func TestReadGuideBackupSync(t *testing.T) {
 		t.Error("guide text 仍含过时的“备份执行未实现”措辞——诚实校准已落地")
 	}
 }
+
+func TestVerificationAndFailureStatus(t *testing.T) {
+	home := t.TempDir()
+	cs, rec, state := newSessionWithHome(t, guardExec{}, home)
+	args := map[string]any{}
+	_, empty := callTool[backupVerifyOut](t, cs, "pdp_backup_verify", args)
+	if empty.Status != StatusNotFound {
+		t.Fatalf("before backup: %+v", empty)
+	}
+	root := filepath.Join(state, "backups")
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatal("verify created a directory")
+	}
+	src := filepath.Join(home, "config")
+	if err := os.WriteFile(src, []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	backupSeedScope(t, cs, rec, "app", recorder.Scope{Include: true, Paths: []recorder.ScopePath{{Path: "~/config", Action: "include", Reason: "test"}}})
+	_, first := callTool[backupSyncOut](t, cs, "pdp_backup_sync", args)
+	if first.SnapshotID == "" {
+		t.Fatal("no initial snapshot")
+	}
+	if err := os.Remove(src); err != nil {
+		t.Fatal(err)
+	}
+	_, partial := callTool[backupSyncOut](t, cs, "pdp_backup_sync", args)
+	if partial.Status != StatusPartial || partial.SnapshotID != "" || len(partial.SkippedError) != 1 {
+		t.Fatalf("missing root: %+v", partial)
+	}
+	_, v := callTool[backupVerifyOut](t, cs, "pdp_backup_verify", args)
+	if v.Status != StatusOK || v.Checked != 1 || v.SnapshotID != first.SnapshotID {
+		t.Fatalf("verify: %+v", v)
+	}
+	if err := os.WriteFile(src, []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, first.SnapshotID, src)); err != nil {
+		t.Fatal(err)
+	}
+	_, v = callTool[backupVerifyOut](t, cs, "pdp_backup_verify", args)
+	if v.Status != StatusPartial || len(v.VerificationErrors) != 1 {
+		t.Fatalf("missing backup: %+v", v)
+	}
+	_, dry := callTool[backupSyncOut](t, cs, "pdp_backup_sync", map[string]any{"dry_run": true})
+	if dry.Status != StatusPartial || len(dry.VerificationErrors) != 1 || dry.Diff != (backupDiff{}) {
+		t.Fatalf("preview: %+v", dry)
+	}
+}
+
+func TestRestoredEntryReturnsConfig(t *testing.T) {
+	cs, rec, _ := newSessionWith(t, pacmanStub("app 1.0\n", "", nil, ""))
+	backupSeedScope(t, cs, rec, "app", recorder.Scope{Include: true, Paths: []recorder.ScopePath{{Path: "~/config", Action: "include", Reason: "test"}}})
+	_, del := callTool[listRemoveOut](t, cs, "pdp_list_remove", map[string]any{"name": "app", "base_revision": 1})
+	_, out := callTool[listAddOut](t, cs, "pdp_list_add", map[string]any{"name": "app", "type": "other", "base_revision": del.Revision})
+	if out.Action != "restored" || out.Package.Config == nil || !out.Package.Config.Include || len(out.Warnings) == 0 {
+		t.Fatalf("restored: %+v", out)
+	}
+}

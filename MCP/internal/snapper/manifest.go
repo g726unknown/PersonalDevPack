@@ -3,6 +3,7 @@ package snapper
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -14,7 +15,7 @@ func saveManifest(path string, m *Manifest) error {
 	if err != nil {
 		return fmt.Errorf("encode manifest: %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", path, err)
 	}
@@ -55,17 +56,38 @@ func syncDir(dir string) error {
 // 用户要历史版本，让 LLM 维护多份清单或多个 PDP_HOME）。
 // 删除失败进 warnings——清理问题不废掉一次成功的备份，
 // 下一次 sync 还会再试删。
-func (e *Engine) rotate() ([]string, error) {
+func (e *Engine) rotate(keep string) ([]string, error) {
 	ids, err := e.snapshotIDs()
 	if err != nil {
 		return nil, err
 	}
 	var warns []string
-	// ids 升序，末位即本次刚提交的最新快照，其余全部删除。
-	for _, old := range ids[:len(ids)-1] {
-		if err := os.RemoveAll(filepath.Join(e.root, old)); err != nil {
+	for _, old := range ids {
+		if old == keep {
+			continue
+		}
+		if err := removeSnapshot(filepath.Join(e.root, old)); err != nil {
 			warns = append(warns, fmt.Sprintf("rotate: remove old snapshot %s: %v", old, err))
 		}
 	}
 	return warns, nil
+}
+
+// 镜像可能包含只读目录。只对待删除的快照目录加回所有者写权限，不跟随链接。
+func removeSnapshot(path string) error {
+	if err := os.RemoveAll(path); err == nil {
+		return nil
+	}
+	if err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.Chmod(p, 0700)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return os.RemoveAll(path)
 }

@@ -52,6 +52,7 @@ agent 可以通过 PDP 完成：
 | `pdp_list_show` | 查看活动条目、分类统计、备份范围和清单 revision |
 | `pdp_path_inspect` | 检查候选路径的存在性、类型、权限、目录第一层条目和敏感标记；只读元数据 |
 | `pdp_scope_set` | 保存某个软件的备份范围：包含、排除或明确不备份；每项决定必须带理由 |
+| `pdp_backup_verify` | 只读核验快照里的文件、目录权限与链接目标，无需原机器 |
 | `pdp_backup_sync` | 按已确认范围创建快照；`dry_run` 预览新增、修改和删除，不写文件 |
 
 PDP 只维护你明确指定的软件，不会自动扫描整台机器。记录软件不等于自动备份其配置，备份范围需要单独决定。
@@ -70,11 +71,13 @@ PDP 不做跨发行版包名映射：换发行版后包名可能不同，由 age
 
 ## 备份范围与快照
 
-- **包含与排除**：路径使用绝对路径或 `~`；`exclude` 必须位于某个 `include` 内，每条路径都保存理由和决定时间。
+- **包含与排除**：路径使用绝对路径或 `~/` 前缀。不能选择整个 Home、系统根目录或与 `PDP_HOME` 重叠的路径。`exclude` 必须位于某个 `include` 内，每条路径都保存理由和决定时间。
 - **三种状态**：未设置范围表示“尚未讨论”，备份时会提醒；`include: false` 表示明确不备份；`include: true` 才进入快照。
 - **变化检测**：`dry_run` 报告相比旧快照的 `added`、`modified`、`deleted` 和警告，可用于日常检查。
+- 预览也会按 manifest 检查现有快照。文件权限、链接目标或断链状态变化会计入 `modified`。快照核验异常单列在 `verification_errors`。
+- 显式源文件缺失或复制失败会返回 `partial`，不提交新快照。清单缺失或为空时拒绝真实同步。如需清空已有快照，先用 `dry_run` 预览，确认删除后把 `previous_snapshot_id` 作为 `empty_base_id` 传入。
 - **单快照**：每次成功的真实同步替换上一份快照；新快照完整构建后才替换，失败或中断不破坏旧快照。
-- **忠实复制**：目录递归复制并减去排除项；symlink 按链接保存，不跟随目标内容。
+- **忠实复制**：目录递归复制并减去排除项，保留空目录和权限；symlink 按链接保存，不跟随目标内容。
 - **可核对账本**：`manifest.json` 记录每个文件的原路径、大小、权限、mtime、SHA-256、链接信息和来源清单 revision。
 - **敏感命中会报告**：SSH 私钥、`.pem`、`.netrc`、`.pgpass`、AWS credentials 等命中内置底线时会被标记；范围内非显式点名的命中会进入 `floor_included[]`，由你决定保留或排除。
 
@@ -84,11 +87,11 @@ PDP 不做跨发行版包名映射：换发行版后包名可能不同，由 age
 
 PDP 不提供自动安装或覆盖配置的恢复工具。恢复由 agent 按 `pdp://guide` 中的流程，使用宿主 shell 和审批界面执行：
 
-1. 将整个 `PDP_HOME` 带到新机器；
-2. 用清单和 `pdp_package_query`（新机器自己的后端）确认需要安装的软件；
-3. 官方仓库软件经确认后由宿主 shell 安装，按记录的来源选择 `sudo pacman -S`、`sudo apt install` 或 `sudo dnf install`；AUR 或手工来源转为明确的手工步骤，包名在新机器上不存在时先核对再商量替代；
-4. 用 `cp -a` 从快照恢复配置，目标已有配置时先确认处理方式；
-5. 用 `sha256sum` 对照 manifest，报告恢复、跳过和失败的项目。
+1. 将整个 `PDP_HOME` 带到新机器，先用 `pdp_backup_verify` 核验快照。若失败，先处理异常，避免覆盖旧备份。
+2. 用 `pdp_system_info` 确认目标机后端，用 `pdp_package_query` 核对安装状态。旧机的 `source` 仅供参考。未安装的软件还需核对目标仓库是否提供。
+3. 先只读预演，列出安装计划、配置写入、冲突和手工事项，等用户确认。
+4. 对已核实的包按目标机后端选择 `sudo pacman -S`、`sudo apt install` 或 `sudo dnf install`。AUR、手动来源或包名不明确的条目单独处理。
+5. 用 `cp -a` 逐项恢复获批的配置。用 `sha256sum` 对照 manifest，另行核对权限和链接目标，报告恢复、跳过和失败的项目。
 
 范围路径推荐使用 `~`，同名用户迁移最方便；更换用户名或保存过绝对路径时，需要检查目标路径和快照中的旧路径。
 
@@ -153,24 +156,28 @@ install -Dm755 pdp ~/.local/bin/pdp
 
 PDP 没有交互式 CLI，由 MCP 客户端通过 stdio 启动。
 
-opencode 配置示例：
+按使用的客户端选择注册命令。
 
-```json
-{
-  "mcp": {
-    "pdp": {
-      "type": "local",
-      "command": ["/home/yourname/.local/bin/pdp"],
-      "enabled": true
-    }
-  }
-}
+**Codex**
+
+```bash
+codex mcp add pdp -- "$HOME/.local/bin/pdp"
+codex mcp get pdp
 ```
+
+**OpenCode v2**
+
+```bash
+opencode mcp add --global pdp -- "$HOME/.local/bin/pdp"
+opencode mcp list
+```
+
+手动编辑时，将 PDP 放在 [OpenCode v2 的 `mcp.servers.pdp`](https://opencode.ai/docs/mcp-servers/) 下。
 
 Claude CLI：
 
 ```bash
-claude mcp add pdp -- /home/yourname/.local/bin/pdp
+claude mcp add pdp -- "$HOME/.local/bin/pdp"
 ```
 
 替换为实际二进制路径。更新二进制后，需要让客户端重新启动 PDP 进程。

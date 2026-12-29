@@ -26,6 +26,7 @@ dnf（Fedora/RHEL 系）；一台机器只用一个原生后端。
 | 某包装没装、什么版本、哪来的 | pdp_package_query |
 | 备份范围怎么定、这目录里有什么 | pdp_path_inspect → pdp_scope_set |
 | 备份之后有东西变过吗 | pdp_backup_sync（dry_run 就是干这个的） |
+| 快照里的文件是否完好 | pdp_backup_verify（无需原始配置） |
 | 备份里到底存了哪些文件 | 资源 pdp://backup/manifest |
 | 文件丢了 / 换新机器 | 见"在新系统恢复"一节 |
 
@@ -51,7 +52,8 @@ dnf（Fedora/RHEL 系）；一台机器只用一个原生后端。
 3. 达成一致后调 pdp_scope_set 存档：每条路径必填 reason，
    exclude 必须落在某个 include 之下，include=false 需要顶层
    reason 且不带路径。decided_at 自动写入。调用前先告诉用户
-   将记录什么。
+   将记录什么。只用绝对路径或 ~/ 开头的路径。不要选整个 Home、
+   文件系统根目录或与 PDP_HOME 重叠的路径。
 
 ## 自行决断与询问的分界
 
@@ -80,28 +82,28 @@ PDP 让自主变安全：每个判断都带理由和 decided_at 存档，且一�
 3. 结果里 floor_included[] 点名的底线命中要如实转告用户，
    由用户决断：保留即视为接受，或 pdp_scope_set 补一条
    exclude 后再 sync。skipped_error 与 warnings 一并转达。
+4. 预览会核对旧快照。verification_errors 表示快照与账本不符。
+   若返回 partial，先处理原因。显式源路径缺失或复制失败时不会发布新快照，
+   此时 diff 也不完整。需要移除显式路径时先与用户核对并修改存档。
+5. 如果即将清空已有快照，向用户展示删除数及 previous_snapshot_id。
+   用户明确同意后才能将这个 ID 作为 empty_base_id 重试。旧 ID 无效。
+   清单丢失时先找回清单。
 
 ## 在新系统恢复
 
-恢复不是 PDP 工具——按下面的流程用宿主 shell 执行，
-PDP 提供账本与核对：
-
-1. 前提：新机器装上 pdp 二进制；把旧机的 PDP_HOME 整目录
-   拷贝过来（list.json + backups/）。路径全部以 ~ 记录——
-   同名用户零调整；换了用户名，把清单里的路径对应换过来。
-2. 盘点：pdp_list_show 读清单（含 type/source/版本），
-   用新机器自己的 pdp_package_query 核对缺什么。
-3. 分流：按记录的 source（后端 id）选择安装命令——
-   pacman → sudo pacman -S <name>，apt → sudo apt install <name>，
-   dnf → sudo dnf install <name>（装前照例向用户展示并确认）；
-   aur/manual 或新机器上找不到的包名不硬来——用
-   pdp_package_query 核对，与用户商量替代，按 type 给手工步骤。
-4. 配置回放：宿主 shell 执行 cp -a PDP_HOME/backups/<id>/
-   <镜像路径> <原路径>——内容走 shell 字节管道、不进上下文；
-   目标已有同名配置时先停下让用户决定（冲突不静默覆盖）。
-5. 验证与报告：用 manifest 里的 sha256（sha256sum -c 或
-   逐个对照）验证恢复的文件，偏差如实报告，
-   缺什么、跳过什么列清楚。
+1. 将旧机的 PDP_HOME 整目录拷入新机。先用 pdp_backup_verify 检查快照，
+   再读 pdp://backup/manifest。核验失败时停止恢复并报告异常，切勿先同步。
+2. 调 pdp_system_info 确认目标机后端。用 pdp_list_show 和 pdp_package_query
+   盘点已有软件。旧机 source 仅供参考，未安装不代表目标仓库没有该包。
+   另行核对仓库与包名，aur/manual、来源不明或无法确认的条目列为手工事项。
+3. 先做只读预演，列出拟安装软件、将写入的路径、冲突、跳过项与手工事项。
+   按 manifest 里的旧绝对路径查找镜像，将目标映射到新用户目录。
+   已存在的文件和链接（含断链）均要检查，不静默覆盖。等待用户确认。
+4. 获批后用宿主 shell 和目标机的包管理器安装已核实的包
+   （sudo pacman -S、sudo apt install 或 sudo dnf install）。
+   用 cp -a 从快照逐项恢复已确认的配置，不把内容输出到对话。
+5. 对照 manifest 的 sha256、权限和链接目标核验恢复结果。报告成功、
+   跳过、失败和手工事项，重试前再次检查目标状态。
 
 ## 写操作边界
 

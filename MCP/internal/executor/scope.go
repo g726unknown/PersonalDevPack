@@ -26,13 +26,7 @@ type SetScopeResult struct {
 
 // SetScope 把备份范围判断写进清单存档（base_revision 乐观锁下）。
 //
-// 它是唯一既不碰 observer 也不碰 pathobserver 的写用例：
-// 存的是对话结果，不是系统事实——证据采集在 InspectPaths，
-// 用户确认发生在对话里，这里只负责让判断落盘可审查。
-//
-// 校验只有一份、活在 recorder.SetScope（锁内执法，错误包
-// ErrInvalidScope），本层不镜像规则——SetScope 没有探查可省，
-// 预检毫无意义，哨兵让错误原样上抛也能在信封层正确分类。
+// 清单负责结构校验。执行层还负责本机 HOME 展开与存储目录边界。
 // not_present 不是 error：action 原样返回，由 mcpserver 映射 not_found。
 func (s *Service) SetScope(ctx context.Context, in ScopeInput) (SetScopeResult, error) {
 	if in.Name == "" {
@@ -46,6 +40,9 @@ func (s *Service) SetScope(ctx context.Context, in ScopeInput) (SetScopeResult, 
 		// ErrConflict 与 ErrInvalidScope 都在信封层有归宿。
 		var serr error
 		act, serr = l.SetScope(in.Name, in.Scope, time.Now())
+		if serr == nil && act == recorder.ActionSet {
+			_, serr = s.translateScope(in.Name, in.Scope)
+		}
 		return serr
 	})
 	if err != nil {

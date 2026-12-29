@@ -52,6 +52,7 @@ Ask "has anything changed since the last backup?" and the agent can answer with 
 | `pdp_list_show` | Show active entries, type counts, backup scope, and list revision |
 | `pdp_path_inspect` | Check existence, type, mode, first-level directory entries, and sensitive markers; metadata only |
 | `pdp_scope_set` | Save the backup scope for one package: include, exclude, or explicitly do not back up; every decision needs a reason |
+| `pdp_backup_verify` | Check stored files, permissions and link targets against the manifest without the original machine |
 | `pdp_backup_sync` | Create a snapshot from the confirmed scope; `dry_run` previews additions, modifications, and deletions without writing |
 
 PDP only tracks software you explicitly name; it never scans the whole machine. Recording software does not automatically back up its config—the backup scope is decided separately.
@@ -70,11 +71,13 @@ PDP does not maintain cross-distro package-name mappings: package names can diff
 
 ## Backup scope and snapshots
 
-- **Include and exclude**: paths are absolute or start with `~`; an `exclude` must sit inside an `include`, and every path stores a reason and decision time.
+- **Include and exclude**: paths are absolute or start with `~/`. Exclude the filesystem root, the entire home directory and any scope overlapping `PDP_HOME`. An `exclude` must sit inside an `include`, and every path stores a reason and decision time.
 - **Three states**: unset scope means "not discussed yet" and prompts during backup; `include: false` means explicitly not backed up; only `include: true` enters the snapshot.
 - **Change detection**: `dry_run` reports `added`, `modified`, `deleted`, and warnings compared with the previous snapshot—useful for routine checks.
+- A preview also checks the stored snapshot against its manifest. File mode, link target and broken-link changes count as modifications. See `verification_errors` for problems in the stored snapshot.
+- If an explicit source goes missing or a copy fails, sync returns `partial` and preserves the snapshot. A missing or empty inventory blocks writes. To clear a snapshot, preview the deletions first. Only after user approval, pass the preview’s `previous_snapshot_id` as `empty_base_id`.
 - **Single snapshot**: each successful real sync replaces the previous snapshot; a new snapshot replaces the old one only after it is fully built, so a failure or interruption never damages the old one.
-- **Faithful copying**: directories are copied recursively minus excludes; symlinks are stored as links and their targets are never followed.
+- **Faithful copying**: recursive copies preserve empty directories and permissions, honor exclusions and store links as links. Link targets are never followed.
 - **Auditable ledger**: `manifest.json` records each file's original path, size, mode, mtime, SHA-256, link info, and the source list revision.
 - **Sensitive hits are reported**: SSH private keys, `.pem`, `.netrc`, `.pgpass`, AWS credentials, etc. that match the built-in sensitive floor are marked; non-explicitly-named hits inside the scope are listed in `floor_included[]` for you to keep or exclude.
 
@@ -84,11 +87,11 @@ Snapshots sync in one direction only—**machine → PDP backup**—and never wr
 
 PDP does not provide a recovery tool that installs packages or overwrites configs. Recovery is executed by the agent following the flow in `pdp://guide`, using the host shell and host approval UI:
 
-1. Bring the whole `PDP_HOME` to the new machine;
-2. Use the list and `pdp_package_query` (the new machine's own backend) to determine what needs installing;
-3. Install official-repo packages via the host shell after confirmation, choosing `sudo pacman -S`, `sudo apt install`, or `sudo dnf install` based on the recorded source; route AUR or manual sources to explicit manual steps, and if a package name does not exist on the new machine, verify first and discuss a replacement;
-4. Restore configs from the snapshot with `cp -a`, confirming how to handle any existing target config first;
-5. Verify with `sha256sum` against the manifest and report restored, skipped, and failed items.
+1. Bring the whole `PDP_HOME` to the target machine and run `pdp_backup_verify`. Stop on errors and preserve the backup.
+2. Detect the target manager with `pdp_system_info`. Treat the recorded source as historical context. Use `pdp_package_query` to check local installation and verify repository availability separately.
+3. Preview installations, file writes, conflicts and manual steps without changing the system. Wait for approval.
+4. Use the target manager’s `sudo pacman -S`, `sudo apt install` or `sudo dnf install` for confirmed packages. Handle manual, AUR and ambiguous packages separately.
+5. Restore approved paths with `cp -a`. Check file hashes with `sha256sum`, check permissions and link targets, and report completed, skipped and failed items.
 
 Use `~` paths in scopes for the smoothest same-username migration; if the username changes or absolute paths were stored, check target paths and the old paths in the snapshot.
 
@@ -153,24 +156,28 @@ install -Dm755 pdp ~/.local/bin/pdp
 
 PDP has no interactive CLI; MCP clients launch it over stdio.
 
-Example opencode configuration:
+Choose the registration command for your client.
 
-```json
-{
-  "mcp": {
-    "pdp": {
-      "type": "local",
-      "command": ["/home/yourname/.local/bin/pdp"],
-      "enabled": true
-    }
-  }
-}
+**Codex**
+
+```bash
+codex mcp add pdp -- "$HOME/.local/bin/pdp"
+codex mcp get pdp
 ```
+
+**OpenCode v2**
+
+```bash
+opencode mcp add --global pdp -- "$HOME/.local/bin/pdp"
+opencode mcp list
+```
+
+For manual setup, use [OpenCode v2’s `mcp.servers.pdp`](https://opencode.ai/docs/mcp-servers/).
 
 Claude CLI:
 
 ```bash
-claude mcp add pdp -- /home/yourname/.local/bin/pdp
+claude mcp add pdp -- "$HOME/.local/bin/pdp"
 ```
 
 Replace with the actual binary path. After updating the binary, restart the PDP process in the client.

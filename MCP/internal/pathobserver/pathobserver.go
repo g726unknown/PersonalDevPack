@@ -31,6 +31,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/g726unknown/pdp/internal/configpath"
 )
 
 // Facts.Kind 的合法值枚举。
@@ -75,8 +77,7 @@ type Input struct {
 //
 // 豁免的依据是 SSH 的命名约定：私钥 X、公钥 X.pub，外科手术级精确，
 // 一条 NotSuffix 就把误拦面切干净。底线权威性来自精确：拦下公钥是在
-// 训练用户无视警告（狼来了效应），而阶段三的物理拒绝会真的拒掉公钥
-// 备份——公钥恰恰是用户想带去新机器的东西（authorized_keys、恢复场景）。
+// 训练用户无视警告（狼来了效应），而公钥可能恰恰是用户想带到新机器的内容。
 type Pattern struct {
 	Glob      string
 	Suffix    string
@@ -85,7 +86,7 @@ type Pattern struct {
 
 // Floor 是敏感硬底线（DESIGN §4）：用户可查看、可修改（修改入口后续
 // 阶段提供）。永不静默进入备份；本包只在元数据层标记，不读取内容、
-// 不阻止 LLM 表达意见——物理拒绝是备份阶段（阶段三）的事。
+// 备份阶段照常复制并报告非显式命中。
 //
 // pattern 里的 ~ 按本 Prober 的 home 展开，测试注入临时目录同样成立。
 var Floor = []Pattern{
@@ -121,7 +122,7 @@ func (p *Prober) Probe(ctx context.Context, in []Input) []Facts {
 func (p *Prober) probeOne(in Input) Facts {
 	f := Facts{Path: in.Path}
 
-	expanded, err := p.expand(in.Path)
+	expanded, err := configpath.Expand(in.Path, p.home)
 	if err != nil {
 		// 防御性自保：相对路径拒绝探查。信封层的 rejected 是
 		// executor 预检的职责（卡 #13），这里只如实标注。
@@ -203,21 +204,6 @@ func (p *Prober) probeOne(in Input) Facts {
 	return f
 }
 
-// expand 把 ~ 与 ~/ 前缀按 home 展开，并拒绝相对路径。
-// ~user 形式不在展开之列——那是别人的家，探查者无权假设其位置；
-// 它会落入相对路径拒绝分支。
-func (p *Prober) expand(path string) (string, error) {
-	switch {
-	case path == "~":
-		return p.home, nil
-	case strings.HasPrefix(path, "~/"):
-		return filepath.Join(p.home, path[2:]), nil
-	case filepath.IsAbs(path):
-		return path, nil
-	}
-	return "", fmt.Errorf("pathobserver: relative path %q requires an absolute or ~/ prefix", path)
-}
-
 // MatchFloor 报告绝对路径 absPath 是否命中敏感底线。
 // absPath 须为展开后的绝对路径（~ 已解析）；home 用于展开
 // 底线 pattern 里的 ~ 前缀。
@@ -225,6 +211,7 @@ func (p *Prober) expand(path string) (string, error) {
 // 包内 Prober 与阶段三的 backup 引擎共用这一份判定——
 // 底线只有一份词表、一个判定者。
 func MatchFloor(absPath, home string) bool {
+	absPath = filepath.Clean(absPath)
 	for _, pat := range Floor {
 		var hit bool
 		switch {

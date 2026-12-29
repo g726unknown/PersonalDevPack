@@ -2,6 +2,7 @@ package snapper
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,40 +11,51 @@ import (
 	"time"
 )
 
-// Sync 执行一次快照：遍历 plan → 复制到 staging → 写 manifest →
-// 整目录 rename 提交 → 替换旧快照。
-//
-// 原子性（DESIGN §5）：全部复制到 <root>/.tmp-<id>/ → 每个文件 Sync →
-// manifest 落盘并 Sync → Rename 为 <id>/ → root 目录 Sync → 替换旧快照。
-// 任何一步失败：删掉整个 .tmp，旧快照一个字节不动——
-// 快照完整构建成功后才替换旧快照，失败或中断不伤旧账。
-//
-// diff 与“替换后仍存在的最新 manifest”全量比对——即 sync 开始前
-// 的最新快照（本次 <id> 与它并列为保留的前两份）。
-// dryRun：遍历 + 哈希（读但不写），不建任何目录，SnapshotID 为空。
-//
-// ctx 目前不参与（遍历由文件树大小决定，取消点留待真实需求），
-// 仅为将来保留接口形状。
-func (e *Engine) Sync(ctx context.Context, plan []PkgPlan, listRev int, now time.Time, dryRun bool) (Result, error) {
-	prev, err := e.latestManifest()
-	if err != nil {
-		return Result{}, err // 旧账读不出来是真实故障，如实上抛
-	}
+type SyncOptions struct {
+	DryRun      bool
+	EmptyBaseID string
+}
 
-	id := now.UTC().Format(snapshotTimeLayout)
-	tmpRoot := ""
-	if !dryRun {
-		id, err = e.unusedID(id)
-		if err != nil {
+func (e *Engine) Sync(ctx context.Context, plan []PkgPlan, listRev int, now time.Time, dryRun bool) (Result, error) {
+	return e.SyncWithOptions(ctx, plan, listRev, now, SyncOptions{DryRun: dryRun})
+}
+
+// SyncWithOptions 在同一把锁下读取前一份账本、提交并轮转。
+// 预览只取共享锁，备份目录尚不存在时也不创建。
+func (e *Engine) SyncWithOptions(ctx context.Context, plan []PkgPlan, listRev int, now time.Time, opts SyncOptions) (Result, error) {
+	for _, pkg := range plan {
+		for _, inc := range pkg.Includes {
+			if err := CheckInclude(inc.Path, e.home, e.root); err != nil {
+				return Result{}, err
+			}
+		}
+	}
+	dryRun := opts.DryRun
+	var prev *Manifest
+	unlock, err := e.lock(!dryRun)
+	if err == nil {
+		defer unlock()
+		prev, err = e.latestManifest()
+		if err != nil && !errors.Is(err, ErrNoSnapshot) {
 			return Result{}, err
 		}
-		tmpRoot = filepath.Join(e.root, ".tmp-"+id)
-		if err := os.MkdirAll(tmpRoot, 0o755); err != nil {
+	} else if !dryRun || !errors.Is(err, os.ErrNotExist) {
+		return Result{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	tmpRoot := ""
+	if !dryRun {
+		tmpRoot, err = os.MkdirTemp(e.root, ".tmp-")
+		if err != nil {
 			return Result{}, fmt.Errorf("create staging dir: %w", err)
 		}
-		// 失败清场：rename 成功后 tmpRoot 已不存在，RemoveAll 是 no-op，
-		// 所以无条件 defer 是安全的；失败路径半成品绝不留在用户目录。
-		defer os.RemoveAll(tmpRoot)
+		defer func() {
+			if tmpRoot != "" {
+				removeSnapshot(tmpRoot)
+			}
+		}()
 	}
 
 	// 洞跨包合并——洞优先于墙（重叠 scope 的执行语义，见 walker.excluded）。
@@ -61,8 +73,11 @@ func (e *Engine) Sync(ctx context.Context, plan []PkgPlan, listRev int, now time
 	slices.SortStableFunc(includes, func(a, b Include) int {
 		return len(b.Path) - len(a.Path)
 	})
-	w := newWalker(e, tmpRoot, dryRun, excludes)
+	w := newWalker(ctx, e, tmpRoot, dryRun, excludes)
 	for _, inc := range includes {
+		if err := ctx.Err(); err != nil {
+			return Result{}, err
+		}
 		w.walkInclude(inc)
 	}
 
@@ -78,27 +93,72 @@ func (e *Engine) Sync(ctx context.Context, plan []PkgPlan, listRev int, now time
 		Warnings:      w.warnings,
 		FilesTotal:    len(w.files),
 	}
-	if dryRun {
-		return res, nil // 读而不写，到此为止
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	if prev != nil {
+		res.PreviousSnapshotID = prev.SnapshotID
+		if dryRun {
+			v, err := e.verify(ctx, prev)
+			if err != nil {
+				return Result{}, err
+			}
+			res.VerificationErrors = v.Errors
+		}
+	}
+	if len(w.skipped) > 0 {
+		return res, nil
 	}
 
+	// 防止挂载丢失、误删清单等情况把唯一的备份清空。
+	clearing := prev != nil && len(w.files) == 0 &&
+		(len(prev.Files) > 0 || (len(prev.Directories) > 0 && len(w.dirs) == 0))
+	if !dryRun && opts.EmptyBaseID != "" && !clearing {
+		res.EmptyBlocked = true
+		res.Warnings = append(res.Warnings, "empty_base_id only applies to an empty replacement; preview again")
+		return res, nil
+	}
+	if clearing && (dryRun || opts.EmptyBaseID != prev.SnapshotID) {
+		res.EmptyBlocked = true
+		res.Warnings = append(res.Warnings, "would empty the snapshot; review deletions before providing empty_base_id")
+		return res, nil
+	}
+	if dryRun {
+		return res, nil
+	}
+	id, err := nextID(now, prev)
+	if err != nil {
+		return Result{}, err
+	}
+	dirs, err := w.finishDirectories()
+	if err != nil {
+		return Result{}, err
+	}
 	if err := saveManifest(filepath.Join(tmpRoot, "manifest.json"), &Manifest{
-		SnapshotID: id,
-		CreatedAt:  now,
-		ListRev:    listRev,
-		Files:      w.files,
+		SnapshotID:  id,
+		CreatedAt:   now,
+		ListRev:     listRev,
+		Files:       w.files,
+		Directories: dirs,
 	}); err != nil {
+		return Result{}, err
+	}
+	if err := syncDir(tmpRoot); err != nil {
+		return Result{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
 	if err := os.Rename(tmpRoot, filepath.Join(e.root, id)); err != nil {
 		return Result{}, fmt.Errorf("commit snapshot %s: %w", id, err)
 	}
+	tmpRoot = ""
 	if err := syncDir(e.root); err != nil {
 		return Result{}, err
 	}
 
 	// 提交之后才替换旧快照：失败不伤旧账的顺序保证。
-	rotateWarns, err := e.rotate()
+	rotateWarns, err := e.rotate(id)
 	if err != nil {
 		return Result{}, err // 读快照目录失败是真实故障
 	}

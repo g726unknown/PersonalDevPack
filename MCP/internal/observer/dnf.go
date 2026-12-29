@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"slices"
 	"strings"
 )
 
@@ -73,12 +72,12 @@ func (d *dnfBackend) Query(ctx context.Context, names []string) ([]PkgStatus, er
 	if len(names) == 0 {
 		return nil, nil
 	}
-	if slices.Contains(names, "") {
-		return nil, errors.New("dnf query: empty package name in input")
+	if err := validateNames(names); err != nil {
+		return nil, err
 	}
 
 	uniq := uniqueNames(names)
-	args := append([]string{"-q", "--qf", dnfQueryFormat}, uniq...)
+	args := append([]string{"-q", "--qf", dnfQueryFormat, "--"}, uniq...)
 	out, errOut, err := d.exec.Run(ctx, "rpm", args...)
 	if err != nil {
 		var ee *exec.ExitError

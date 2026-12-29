@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -417,5 +418,69 @@ func TestBackupSyncEngineFailure(t *testing.T) {
 	}
 	if _, err := svc.BackupSync(t.Context(), SyncInput{}); err == nil {
 		t.Fatal("BackupSync() error = nil, want 引擎失败原样上抛（staging 建不起来）")
+	}
+}
+
+func TestInvalidOrLostInventoryDoesNotReplace(t *testing.T) {
+	svc, rec, home, _ := newSyncService(t)
+	syncSeedScope(t, rec, "app", recorder.Scope{Include: true, Paths: []recorder.ScopePath{
+		{Path: "~/app", Action: "include", Reason: "main"},
+		{Path: "~/app/omit", Action: "exclude", Reason: "omit"},
+	}})
+	if err := os.Mkdir(filepath.Join(home, "app"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(home, "app"), "a", "data")
+	writeFile(t, filepath.Join(home, "app"), "omit", "excluded")
+	first, err := svc.BackupSync(t.Context(), SyncInput{})
+	if err != nil || first.Snapshot.FilesTotal != 1 {
+		t.Fatalf("initial sync: %+v, %v", first, err)
+	}
+	path := filepath.Join(rec.Dir(), "list.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, rec.Dir(), "list.json", strings.Replace(string(raw), `"exclude"`, `"exclud"`, 1))
+	for _, dry := range []bool{false, true} {
+		if _, err := svc.BackupSync(t.Context(), SyncInput{DryRun: dry}); err == nil {
+			t.Fatal("invalid exclusion silently skipped")
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"", first.Snapshot.SnapshotID} {
+		if _, err := svc.BackupSync(t.Context(), SyncInput{EmptyBaseID: id}); err == nil {
+			t.Fatal("missing inventory accepted")
+		}
+	}
+	v, err := svc.BackupVerify(t.Context())
+	if err != nil || v.SnapshotID != first.Snapshot.SnapshotID || len(v.Errors) != 0 {
+		t.Fatalf("backup changed: %+v, %v", v, err)
+	}
+}
+
+func TestScopeStorageBoundaries(t *testing.T) {
+	svc, rec, home, _ := newSyncService(t)
+	scopeSeed(t, rec, "app")
+	alias := filepath.Join(home, "alias")
+	if err := os.Symlink(rec.Dir(), alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/", "~", "~other/config", home, rec.Dir(), filepath.Dir(rec.Dir()), filepath.Join(rec.Dir(), "list.json"), filepath.Join(alias, "list.json")} {
+		_, err := svc.SetScope(t.Context(), ScopeInput{Name: "app", BaseRevision: 1, Scope: recorder.Scope{Include: true, Paths: []recorder.ScopePath{{Path: path, Action: "include", Reason: "test"}}}})
+		if !errors.Is(err, recorder.ErrInvalidScope) {
+			t.Fatalf("scope %q: %v", path, err)
+		}
+	}
+	l, err := rec.Load(t.Context())
+	if err != nil || l.Revision != 1 || l.Packages["app"].Config != nil {
+		t.Fatal("invalid scope persisted")
+	}
+	svc.home = ""
+	syncSeedScope(t, rec, "app", recorder.Scope{Include: true, Paths: []recorder.ScopePath{{Path: "~/app", Action: "include", Reason: "test"}}})
+	if _, err := svc.BackupSync(t.Context(), SyncInput{DryRun: true}); !errors.Is(err, recorder.ErrInvalidScope) {
+		t.Errorf("missing HOME: %v", err)
 	}
 }

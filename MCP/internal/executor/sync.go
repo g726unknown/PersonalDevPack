@@ -3,17 +3,17 @@ package executor
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/g726unknown/pdp/internal/configpath"
 	"github.com/g726unknown/pdp/internal/recorder"
 	"github.com/g726unknown/pdp/internal/snapper"
 )
 
 // SyncInput 是 BackupSync 的调用参数。
-type SyncInput struct{ DryRun bool }
+type SyncInput = snapper.SyncOptions
 
 // SyncResult 是 BackupSync 的输出。
 // Snapshot 透传 snapper.Result（Facts / Inventory 直通的先例——
@@ -47,40 +47,40 @@ func (s *Service) BackupSync(ctx context.Context, in SyncInput) (SyncResult, err
 
 	plan := []snapper.PkgPlan{}
 	noScope := []string{}
-	translateWarns := []string{}
+
 	for name, p := range l.Packages {
 		if p.RemovedAt != nil {
 			continue
 		}
-		switch {
-		case p.Config == nil:
+		if p.Config == nil {
 			noScope = append(noScope, name)
-		case !p.Config.Include:
-			// 明确不备份：静默——明确决定不重复打扰（#11 两态）。
-		default:
-			pkg, warns, err := s.translateScope(name, p.Config)
-			if err != nil {
-				return SyncResult{}, err
-			}
-			// 展不开的条目（手改文件破坏了落档校验）跳过并 warning——
-			// 报告而不猜测。
-			translateWarns = append(translateWarns, warns...)
-			if len(pkg.Includes) > 0 {
-				plan = append(plan, pkg)
-			}
+			continue
+		}
+		pkg, err := s.translateScope(name, *p.Config)
+		if err != nil {
+			return SyncResult{}, err
+		}
+		if len(pkg.Includes) > 0 {
+			plan = append(plan, pkg)
 		}
 	}
 	slices.Sort(noScope) // map 遍历随机化，报告要确定性
 
-	res, err := s.snap.Sync(ctx, plan, l.Revision, time.Now(), in.DryRun)
+	if len(l.Packages) == 0 && !in.DryRun {
+		return SyncResult{}, fmt.Errorf("%w: cannot sync a missing or empty inventory", ErrInvalidInput)
+	}
+	res, err := s.snap.SyncWithOptions(ctx, plan, l.Revision, time.Now(), in)
 	if err != nil {
 		return SyncResult{}, err
+	}
+	if len(l.Packages) == 0 && res.PreviousSnapshotID != "" {
+		res.Warnings = []string{"inventory missing or empty; recover it before syncing"}
 	}
 	if len(noScope) > 0 {
 		res.Warnings = append(res.Warnings,
 			fmt.Sprintf("no backup scope discussed yet for: %s", strings.Join(noScope, ", ")))
 	}
-	res.Warnings = append(res.Warnings, translateWarns...)
+
 	return SyncResult{Snapshot: res, NoScopeYet: noScope}, nil
 }
 
@@ -91,41 +91,31 @@ func (s *Service) BackupManifest(ctx context.Context) (*snapper.Manifest, error)
 	return s.snap.Current(ctx)
 }
 
-// expandScopePath 把存档路径展开为绝对路径，并统一 Clean。
-// scope 落档时已校验（绝对或 ~ 开头），且校验用 Clean 判断；但存档
-// 保存的是原始串——手改文件或旧存档可能带尾斜杠、..、//。展开层是
-// 墙与洞相遇前唯一的公共边界：不在这里净化，两边形态不同，
-// walker 的字符串匹配会让洞静默失效。
-// 展开不了的条目由调用方记 warning 跳过，报告而不猜测。
-func (s *Service) expandScopePath(path string) (string, error) {
-	switch {
-	case path == "~":
-		return s.home, nil
-	case strings.HasPrefix(path, "~/"):
-		return filepath.Join(s.home, path[2:]), nil // Join 自带 Clean
-	case filepath.IsAbs(path):
-		return filepath.Clean(path), nil
-	}
-	return "", fmt.Errorf("scope path %q is neither absolute nor ~-prefixed (hand-edited list?)", path)
-}
-
-// translateScope 把一个已确认的 Scope 翻译为快照计划。
-// include/exclude 全部按注入的 home 展开 ~；scope 条目一律显式。
-func (s *Service) translateScope(name string, sc *recorder.Scope) (snapper.PkgPlan, []string, error) {
+// 重新验证手工编辑的清单，并检查展开后重复或重叠的路径。
+func (s *Service) translateScope(name string, sc recorder.Scope) (snapper.PkgPlan, error) {
 	pkg := snapper.PkgPlan{Name: name}
-	var warns []string
-	for _, sp := range sc.Paths {
-		abs, err := s.expandScopePath(sp.Path)
+	if err := sc.Validate(name); err != nil {
+		return pkg, err
+	}
+	sc.Paths = slices.Clone(sc.Paths)
+	for i, sp := range sc.Paths {
+		abs, err := configpath.Expand(sp.Path, s.home)
 		if err != nil {
-			warns = append(warns, fmt.Sprintf("skipping %s of %s: %v", sp.Path, name, err))
-			continue
+			return pkg, fmt.Errorf("%w: %s: %v", recorder.ErrInvalidScope, name, err)
 		}
-		switch sp.Action {
-		case recorder.ActionInclude:
+		sc.Paths[i].Path = abs
+		if sp.Action == recorder.ActionInclude {
+			if err := snapper.CheckInclude(abs, s.home, s.rec.Dir()); err != nil {
+				return pkg, fmt.Errorf("%w: %s: %v", recorder.ErrInvalidScope, name, err)
+			}
 			pkg.Includes = append(pkg.Includes, snapper.Include{Path: abs, Explicit: true})
-		case recorder.ActionExclude:
+		} else {
 			pkg.Excludes = append(pkg.Excludes, abs)
 		}
 	}
-	return pkg, warns, nil
+	return pkg, sc.Validate(name)
+}
+
+func (s *Service) BackupVerify(ctx context.Context) (snapper.Verification, error) {
+	return s.snap.Verify(ctx)
 }

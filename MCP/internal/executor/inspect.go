@@ -3,9 +3,8 @@ package executor
 import (
 	"context"
 	"fmt"
-	"path/filepath"
-	"strings"
 
+	"github.com/g726unknown/pdp/internal/configpath"
 	"github.com/g726unknown/pdp/internal/pathobserver"
 )
 
@@ -41,8 +40,8 @@ func (s *Service) InspectPaths(ctx context.Context, in InspectInput) (InspectRes
 		return InspectResult{}, fmt.Errorf("%w: negative max_entries %d", ErrInvalidInput, in.MaxEntries)
 	}
 	for _, p := range in.Paths {
-		if !validInspectPath(p) {
-			return InspectResult{}, fmt.Errorf("%w: path %q must be absolute or start with ~/ (no ~user form)", ErrInvalidInput, p)
+		if _, err := configpath.Expand(p, s.home); err != nil {
+			return InspectResult{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 		}
 	}
 
@@ -70,18 +69,4 @@ func (s *Service) InspectPaths(ctx context.Context, in InspectInput) (InspectRes
 		}
 	}
 	return InspectResult{Entries: entries, Warnings: warnings}, nil
-}
-
-// validInspectPath 是路径预检：绝对或 ~/ 前缀；~user 形态拒绝。
-// 与 recorder.SetScope 的路径口径一致。双层的意义在分工：
-// 这里整批拒绝（信封 rejected、探查不发生），pathobserver 单条
-// 自保（未来新调用路径漏过预检也碰不到真实文件）。
-func validInspectPath(p string) bool {
-	if p == "" {
-		return false
-	}
-	if strings.HasPrefix(p, "~") {
-		return p == "~" || strings.HasPrefix(p, "~/")
-	}
-	return filepath.IsAbs(p)
 }

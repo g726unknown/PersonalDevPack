@@ -370,7 +370,10 @@ func TestSyncDeleted(t *testing.T) {
 	if res.Diff.Deleted != 1 {
 		t.Errorf("Deleted = %d, want 1", res.Diff.Deleted)
 	}
-	// 源缺失本身是 warning，不是失败。
+	// 显式源缺失要报告，不能提交新快照。
+	if res.SnapshotID != "" || len(res.SkippedError) != 1 {
+		t.Fatalf("missing source committed: %+v", res)
+	}
 	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "source missing") {
 		t.Errorf("Warnings = %v, want source missing 报告", res.Warnings)
 	}
@@ -413,7 +416,7 @@ func TestSyncReplacesOldSnapshot(t *testing.T) {
 	}
 }
 
-// 13. chmod 000 的文件 → 进 SkippedError、其余照常、快照仍成功。
+// 13. chmod 000 的文件 → 进 SkippedError、继续收集，其余文件也不提交。
 func TestSyncSkippedError(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root 不受权限位约束")
@@ -433,6 +436,9 @@ func TestSyncSkippedError(t *testing.T) {
 	res := syncOK(t, e, []PkgPlan{{Name: "app", Includes: []Include{{Path: dir, Explicit: true}}}}, syncT0)
 	if res.FilesTotal != 1 {
 		t.Errorf("FilesTotal = %d, want 1（读得了的那份）", res.FilesTotal)
+	}
+	if res.SnapshotID != "" || snapshotDirCount(t, e) != 0 {
+		t.Fatal("published an incomplete snapshot")
 	}
 	if len(res.SkippedError) != 1 || !strings.Contains(res.SkippedError[0], "blocked.txt") {
 		t.Errorf("SkippedError = %v, want 点名 blocked.txt", res.SkippedError)

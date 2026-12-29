@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"slices"
 	"strings"
 )
 
@@ -78,12 +77,12 @@ func (a *aptBackend) Query(ctx context.Context, names []string) ([]PkgStatus, er
 	if len(names) == 0 {
 		return nil, nil
 	}
-	if slices.Contains(names, "") {
-		return nil, errors.New("apt query: empty package name in input")
+	if err := validateNames(names); err != nil {
+		return nil, err
 	}
 
 	uniq := uniqueNames(names)
-	args := append([]string{"-W", aptQueryFormat}, uniq...)
+	args := append([]string{"-W", aptQueryFormat, "--"}, uniq...)
 	out, errOut, err := a.exec.Run(ctx, "dpkg-query", args...)
 	if err != nil && !aptPartialNotFound(errOut) {
 		return nil, fmt.Errorf("dpkg-query: %w", err)

@@ -212,7 +212,7 @@ func TestPacmanQueryDedupsKeepingFirstOrder(t *testing.T) {
 		{Name: "a", Installed: true, Version: "1.0"},
 	})
 	// 去重后的名字按首次出现顺序传给 pacman。
-	if want := "pacman -Q b a"; len(stub.calls) == 0 || stub.calls[0] != want {
+	if want := "pacman -Q -- b a"; len(stub.calls) == 0 || stub.calls[0] != want {
 		t.Errorf("first call = %q, want %q", stub.calls, want)
 	}
 }

@@ -30,7 +30,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -76,10 +78,16 @@ type FileEntry struct {
 // Manifest 是快照的人可读账本（DESIGN §5）：每个文件的路径、
 // SHA-256、大小、mtime、symlink 目标，以及来源清单的 revision。
 type Manifest struct {
-	SnapshotID string      `json:"snapshot_id"` // UTC：20060102T150405Z；同秒冲突加 -2 后缀
-	CreatedAt  time.Time   `json:"created_at"`
-	ListRev    int         `json:"list_revision"`
-	Files      []FileEntry `json:"files"`
+	Directories []DirectoryEntry `json:"directories,omitempty"`
+	SnapshotID  string           `json:"snapshot_id"` // UTC：20060102T150405Z；同秒冲突加 -2 后缀
+	CreatedAt   time.Time        `json:"created_at"`
+	ListRev     int              `json:"list_revision"`
+	Files       []FileEntry      `json:"files"`
+}
+
+type DirectoryEntry struct {
+	Path string `json:"path"`
+	Mode string `json:"mode"`
 }
 
 // DiffStats 是机器 ↔ 上一次快照的逐文件比对计数。
@@ -87,12 +95,15 @@ type DiffStats struct{ Added, Modified, Deleted int }
 
 // Result 是一次 Sync 的输出。
 type Result struct {
-	SnapshotID    string // dryRun 时为空
-	Diff          DiffStats
-	FloorIncluded []string // 复制了的、非显式条目的底线命中——先报告，再决断
-	SkippedError  []string
-	Warnings      []string
-	FilesTotal    int
+	PreviousSnapshotID string
+	VerificationErrors []string
+	EmptyBlocked       bool
+	SnapshotID         string // dryRun 时为空
+	Diff               DiffStats
+	FloorIncluded      []string // 复制了的、非显式条目的底线命中——先报告，再决断
+	SkippedError       []string
+	Warnings           []string
+	FilesTotal         int
 }
 
 // mirror 把绝对路径映射为快照内的相对布局：去掉开头的分隔符。
@@ -105,7 +116,7 @@ func mirror(abs string) string {
 var snapshotIDRe = regexp.MustCompile(`^\d{8}T\d{6}Z(-\d+)?$`)
 
 // snapshotIDs 返回 root 下现有快照 id，升序。
-// id 是 UTC 时间戳格式，字典序即时间序；同秒 -2 后缀天然排在基名之后。
+// 同秒序号按位数及数值排序，确保 -10 位于 -9 之后。
 func (e *Engine) snapshotIDs() ([]string, error) {
 	entries, err := os.ReadDir(e.root)
 	if err != nil {
@@ -120,41 +131,75 @@ func (e *Engine) snapshotIDs() ([]string, error) {
 			ids = append(ids, en.Name())
 		}
 	}
-	slices.Sort(ids)
+	slices.SortFunc(ids, func(a, b string) int {
+		if c := strings.Compare(a[:len(snapshotTimeLayout)], b[:len(snapshotTimeLayout)]); c != 0 {
+			return c
+		}
+		if len(a) != len(b) {
+			return len(a) - len(b)
+		}
+		return strings.Compare(a, b)
+	})
 	return ids, nil
 }
 
-// unusedID 确保快照 id 不与现有目录冲突：同秒重入加 -2、-3… 后缀
-// （16 号测试场景：测试与真实环境都可能同秒两次 sync）。
-func (e *Engine) unusedID(base string) (string, error) {
-	if _, err := os.Stat(filepath.Join(e.root, base)); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return base, nil
-		}
-		return "", fmt.Errorf("stat snapshot dir: %w", err)
+// 即使时钟回拨，也保证新 ID 大于上次提交，崩溃后可由目录名恢复顺序。
+func nextID(now time.Time, prev *Manifest) (string, error) {
+	base := now.UTC().Format(snapshotTimeLayout)
+	if prev == nil || base > prev.SnapshotID {
+		return base, nil
 	}
-	for n := 2; ; n++ {
-		cand := fmt.Sprintf("%s-%d", base, n)
-		_, err := os.Stat(filepath.Join(e.root, cand))
-		if errors.Is(err, fs.ErrNotExist) {
-			return cand, nil
-		}
-		if err != nil {
-			return "", fmt.Errorf("stat snapshot dir: %w", err)
+	stamp, suffix, ok := strings.Cut(prev.SnapshotID, "-")
+	n := 1
+	if ok {
+		var err error
+		n, err = strconv.Atoi(suffix)
+		if err != nil || n < 2 || n+1 < 0 {
+			return "", fmt.Errorf("invalid snapshot sequence: %q", suffix)
 		}
 	}
+	return fmt.Sprintf("%s-%d", stamp, n+1), nil
 }
 
-// ErrNoSnapshot 表示 backups 下还没有任何快照
-// （资源层映射为 MCP 的“资源不存在”语义，不是错误）。
 var ErrNoSnapshot = errors.New("no snapshot yet")
 
-// Current 返回当前（最新）快照的 manifest。
-// 没有任何快照时返回 ErrNoSnapshot——首次 sync 前的合法状态，
-// 调用方（资源层）据此回答 not found。
-//
-// ctx 目前不参与（单文件读），仅为保留接口形状。
+// 锁定目录本身。读取不创建锁文件，首次预览也不创建目录。
+func (e *Engine) lock(write bool) (func(), error) {
+	mode := syscall.LOCK_SH
+	if write {
+		mode = syscall.LOCK_EX
+		if err := os.MkdirAll(e.root, 0700); err != nil {
+			return nil, err
+		}
+	}
+	d, err := os.OpenFile(e.root, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err = syscall.Flock(int(d.Fd()), mode); err != nil {
+		d.Close()
+		return nil, err
+	}
+	return func() { d.Close() }, nil
+}
+
 func (e *Engine) Current(ctx context.Context) (*Manifest, error) {
+	unlock, err := e.lock(false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrNoSnapshot
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return e.latestManifest()
+}
+
+// 调用方已持有共享或排他锁。
+func (e *Engine) latestManifest() (*Manifest, error) {
 	ids, err := e.snapshotIDs()
 	if err != nil {
 		return nil, err
@@ -162,26 +207,15 @@ func (e *Engine) Current(ctx context.Context) (*Manifest, error) {
 	if len(ids) == 0 {
 		return nil, ErrNoSnapshot
 	}
-	path := filepath.Join(e.root, ids[len(ids)-1], "manifest.json")
-	raw, err := os.ReadFile(path)
+	id := ids[len(ids)-1]
+	path := filepath.Join(e.root, id, "manifest.json")
+	fi, err := os.Lstat(path)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
-	}
-	var m Manifest
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
-	}
-	return &m, nil
-}
-
-// latestManifest 读现有最新快照的 manifest；一个快照都没有时返回
-// (nil, nil)——首次 sync 是合法状态，diff 的 prev 全零。
-func (e *Engine) latestManifest() (*Manifest, error) {
-	ids, err := e.snapshotIDs()
-	if err != nil || len(ids) == 0 {
 		return nil, err
 	}
-	path := filepath.Join(e.root, ids[len(ids)-1], "manifest.json")
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("invalid manifest file: %s", path)
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
@@ -189,12 +223,15 @@ func (e *Engine) latestManifest() (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if m.SnapshotID != id || m.Files == nil {
+		return nil, fmt.Errorf("invalid snapshot manifest: %s", path)
 	}
 	return &m, nil
 }
 
 // diffStats 比对上一次快照与本次收集：prev 没有的 = added，
-// 路径同而哈希异 = modified，prev 有而本次没走到的 = deleted
+// 路径同而内容、权限或链接状态不同 = modified，prev 有而本次没走到的 = deleted
 // （scope 收缩或 exclude 增加由此体现）。
 func diffStats(prev *Manifest, cur map[string]FileEntry) DiffStats {
 	var d DiffStats
@@ -211,7 +248,7 @@ func diffStats(prev *Manifest, cur map[string]FileEntry) DiffStats {
 		switch {
 		case !ok:
 			d.Added++
-		case p.SHA256 != c.SHA256:
+		case p.SHA256 != c.SHA256 || p.Mode != c.Mode || p.Target != c.Target || p.Broken != c.Broken:
 			d.Modified++
 		}
 	}

@@ -166,7 +166,7 @@ func TestReadGuideRestore(t *testing.T) {
 		t.Fatalf("ReadResource() error = %v", err)
 	}
 	c := res.Contents[0]
-	for _, kw := range []string{"在新系统恢复", "cp -a", "sha256", "不静默覆盖"} {
+	for _, kw := range []string{"在新系统恢复", "cp -a", "sha256", "不静默覆盖", "pdp_backup_verify", "目标机后端", "只读预演"} {
 		if !strings.Contains(c.Text, kw) {
 			t.Errorf("guide text 缺少恢复节关键字 %q", kw)
 		}
@@ -201,8 +201,8 @@ func TestToolsUnchangedByResourceRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools() error = %v", err)
 	}
-	if len(res.Tools) != 9 {
-		t.Errorf("len(Tools) = %d, want 9 (资源注册不得丢工具)", len(res.Tools))
+	if len(res.Tools) != 10 {
+		t.Errorf("len(Tools) = %d, want 10 (资源注册不得丢工具)", len(res.Tools))
 	}
 }
 

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
+	"regexp"
 	"strings"
 )
 
@@ -144,8 +144,8 @@ func (o *Observer) QueryPackages(ctx context.Context, names []string) ([]PkgStat
 	if len(names) == 0 {
 		return nil, nil
 	}
-	if slices.Contains(names, "") {
-		return nil, errors.New("package query: empty package name in input")
+	if err := validateNames(names); err != nil {
+		return nil, err
 	}
 
 	raw, err := readOSRelease(o.osReleasePath)
@@ -171,4 +171,17 @@ func (o *Observer) QueryPackages(ctx context.Context, names []string) ([]PkgStat
 		statuses[i].Manager = sel.Manager.ID()
 	}
 	return statuses, nil
+}
+
+// 只接受具体包名，避免命令选项、路径或查询通配符改变只读语义。
+var ErrInvalidPackageName = errors.New("invalid package name")
+var packageName = regexp.MustCompile(`^[A-Za-z0-9_+@][A-Za-z0-9_.+@-]*$`)
+
+func validateNames(names []string) error {
+	for _, name := range names {
+		if !packageName.MatchString(name) {
+			return fmt.Errorf("%w %q: use a plain name without options, patterns or architecture qualifiers", ErrInvalidPackageName, name)
+		}
+	}
+	return nil
 }

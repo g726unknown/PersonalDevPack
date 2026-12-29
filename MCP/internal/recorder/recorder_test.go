@@ -398,3 +398,13 @@ func TestUpdateFileModeIs0600(t *testing.T) {
 		t.Errorf("file mode = %o, want 600", got)
 	}
 }
+
+func TestLoadRejectsNullPackage(t *testing.T) {
+	dir := t.TempDir()
+	path := mustWrite(t, dir, []byte(`{"version":1,"packages":{"broken":null}}`))
+	_, err := Open(dir).Load(t.Context())
+	wantLoadError(t, err, path)
+	if !strings.Contains(err.Error(), "broken") {
+		t.Fatal("error should identify the affected package")
+	}
+}
